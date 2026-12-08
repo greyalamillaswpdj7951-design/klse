@@ -124,8 +124,8 @@ def test_upload_artifacts_writes_local_sqlite_and_mocks_d1_and_s3(
     assert res["d1_rows_written"] == 2
     assert set(res["s3_uploaded_keys"]) == {"latest.json", "tickers/SPY.json"}
     assert len(put_calls) == 2
-    # 3 DDL statements + 1 snapshot upsert + 1 ticker upsert
-    assert len(d1_sqls) == 5
+    from pipeline.storage import _load_schema_statements
+    assert len(d1_sqls) == len(_load_schema_statements()) + 2
 
     # Verify local SQLite mirror was populated with exact schema
     conn = sqlite3.connect(tmp_path / "data" / "local_d1.sqlite")

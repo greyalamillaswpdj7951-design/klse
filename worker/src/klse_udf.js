@@ -404,22 +404,40 @@ export function enrichBarsWithIndicators(rawBars, timeframe = "1d") {
   let atr = highs[0] - lows[0];
   let trInitSum = highs[0] - lows[0];
 
+  let sumSq20 = 0;
+  let retSum20 = 0;
+  let retSqSum20 = 0;
+  let retCnt20 = 0;
   const rets = new Array(n).fill(null);
+
   for (let i = 0; i < n; i++) {
     const c = closes[i];
     const v = vols[i];
 
     if (i > 0 && closes[i - 1] > 0) {
-      rets[i] = (c - closes[i - 1]) / closes[i - 1];
-      out[i].ret1d = roundN(rets[i] * 100, 2);
+      const r = (c - closes[i - 1]) / closes[i - 1];
+      rets[i] = r;
+      out[i].ret1d = roundN(r * 100, 2);
+      retSum20 += r;
+      retSqSum20 += r * r;
+      retCnt20 += 1;
     } else {
       out[i].ret1d = null;
     }
+    if (i >= 20 && rets[i - 20] !== null) {
+      const oldR = rets[i - 20];
+      retSum20 -= oldR;
+      retSqSum20 -= oldR * oldR;
+      retCnt20 -= 1;
+    }
 
     sum20 += c;
+    sumSq20 += c * c;
     volSum20 += v;
     if (i >= 20) {
-      sum20 -= closes[i - 20];
+      const oldC = closes[i - 20];
+      sum20 -= oldC;
+      sumSq20 -= oldC * oldC;
       volSum20 -= vols[i - 20];
     }
     sum50 += c;
@@ -429,12 +447,8 @@ export function enrichBarsWithIndicators(rawBars, timeframe = "1d") {
 
     if (i >= 19) {
       const sma20 = sum20 / 20;
-      let sq = 0;
-      for (let j = i - 19; j <= i; j++) {
-        const d = closes[j] - sma20;
-        sq += d * d;
-      }
-      const std = Math.sqrt(sq / 20);
+      const var20 = Math.max(0, sumSq20 / 20 - sma20 * sma20);
+      const std = Math.sqrt(var20);
       out[i].sma20 = roundN(sma20, 4);
       out[i].bbMid = roundN(sma20, 4);
       out[i].bbUpper = roundN(sma20 + 2 * std, 4);
@@ -509,19 +523,11 @@ export function enrichBarsWithIndicators(rawBars, timeframe = "1d") {
       out[i].atr14 = null;
     }
 
-    // 20-bar annualized volatility
-    if (i >= 20) {
-      const slice = [];
-      for (let j = i - 19; j <= i; j++) {
-        if (rets[j] !== null) slice.push(rets[j]);
-      }
-      if (slice.length >= 10) {
-        const m = slice.reduce((a, b) => a + b, 0) / slice.length;
-        const v2 = slice.reduce((a, r) => a + (r - m) ** 2, 0) / (slice.length - 1);
-        out[i].vol20dAnn = roundN(Math.sqrt(v2) * Math.sqrt(barsPerYear) * 100, 2);
-      } else {
-        out[i].vol20dAnn = null;
-      }
+    // 20-bar annualized volatility (O(1) sliding variance)
+    if (i >= 20 && retCnt20 >= 10) {
+      const m = retSum20 / retCnt20;
+      const v2 = Math.max(0, (retSqSum20 - retCnt20 * m * m) / (retCnt20 - 1));
+      out[i].vol20dAnn = roundN(Math.sqrt(v2) * Math.sqrt(barsPerYear) * 100, 2);
     } else {
       out[i].vol20dAnn = null;
     }
@@ -630,3 +636,186 @@ export async function mergeLocalWithLiveUdfDaily(localBars, symbol) {
     return { bars: localBars, liveMerged: false };
   }
 }
+
+const d1DecodedCache = new Map();
+
+function b64ToUint8(b64) {
+  if (typeof Uint8Array.fromBase64 === "function") {
+    return Uint8Array.fromBase64(b64);
+  }
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes;
+}
+
+/**
+ * 解碼 D1 klse_history_20y / klse_history_30m 的 gzip+base64 K 線壓縮包
+ * 格式: [["YYYY-MM-DD" | "YYYY-MM-DD HH:mm", open, high, low, close, volume], ...]
+ */
+export async function decodeGzipOhlcvB64(b64, cacheKey = "") {
+  if (!b64 || typeof b64 !== "string") return [];
+  const now = Date.now();
+  if (cacheKey) {
+    const hit = d1DecodedCache.get(cacheKey);
+    if (hit && hit.expiresAt > now) return hit.rows;
+  }
+
+  const bytes = b64ToUint8(b64);
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+  const text = await new Response(stream).text();
+  const parsed = JSON.parse(text);
+  if (!Array.isArray(parsed)) return [];
+
+  if (cacheKey) {
+    if (d1DecodedCache.size >= 18) {
+      const oldestKey = d1DecodedCache.keys().next().value;
+      if (oldestKey) d1DecodedCache.delete(oldestKey);
+    }
+    d1DecodedCache.set(cacheKey, { expiresAt: now + 3 * 60 * 1000, rows: parsed });
+  }
+  return parsed;
+}
+
+/**
+ * 將原始 tuple K 線切片並轉為標準 OHLCV 物件 (先切片再構建物件，將 Worker CPU 控制在幾毫秒內)
+ */
+export function materializeTupleBars(rawTuples, limit = 0) {
+  if (!Array.isArray(rawTuples) || rawTuples.length === 0) return [];
+  const slice = limit > 0 && rawTuples.length > limit
+    ? rawTuples.slice(rawTuples.length - limit)
+    : rawTuples;
+  const out = new Array(slice.length);
+  for (let i = 0; i < slice.length; i++) {
+    const r = slice[i];
+    if (Array.isArray(r)) {
+      const t = String(r[0]);
+      out[i] = {
+        time: t,
+        date: t,
+        open: Number(r[1]),
+        high: Number(r[2]),
+        low: Number(r[3]),
+        close: Number(r[4]),
+        volume: Number(r[5] || 0),
+      };
+    } else {
+      const t = String(r.time || r.date);
+      out[i] = {
+        time: t,
+        date: t,
+        open: Number(r.open),
+        high: Number(r.high),
+        low: Number(r.low),
+        close: Number(r.close),
+        volume: Number(r.volume || 0),
+      };
+    }
+  }
+  return out;
+}
+
+/**
+ * 將最新盤中 UDF 日 K 追加/更新到未富化日 K 陣列（避免二次計算技術指標）
+ */
+export async function mergeRawDailyWithLiveUdf(rawBars, symbol) {
+  if (!Array.isArray(rawBars) || rawBars.length === 0) {
+    return { bars: [], liveMerged: false };
+  }
+  try {
+    const tail = await fetchUdfBars(symbol, "1d", 10, 2500);
+    if (!tail || tail.length === 0) return { bars: rawBars, liveMerged: false };
+
+    const merged = rawBars.slice();
+    const lastBar = merged[merged.length - 1];
+    const lastLocalDate = String(lastBar.date || lastBar.time);
+    let liveMerged = false;
+
+    const overlapBar = tail.find((b) => b.time === lastLocalDate);
+    if (overlapBar && lastBar.close > 0) {
+      const ratio = Math.abs(overlapBar.close - lastBar.close) / lastBar.close;
+      if (ratio > 0.03) {
+        return { bars: merged, liveMerged: false };
+      }
+    }
+
+    for (const uBar of tail) {
+      if (uBar.time > lastLocalDate) {
+        merged.push({
+          time: uBar.time,
+          date: uBar.time,
+          ts: uBar.ts,
+          open: uBar.open,
+          high: uBar.high,
+          low: uBar.low,
+          close: uBar.close,
+          volume: uBar.volume,
+        });
+        liveMerged = true;
+      } else if (uBar.time === lastLocalDate && uBar.volume !== lastBar.volume) {
+        merged[merged.length - 1] = {
+          ...lastBar,
+          open: uBar.open,
+          high: uBar.high,
+          low: uBar.low,
+          close: uBar.close,
+          volume: uBar.volume,
+        };
+        liveMerged = true;
+      }
+    }
+    return { bars: merged, liveMerged };
+  } catch (_) {
+    return { bars: rawBars, liveMerged: false };
+  }
+}
+
+/**
+ * 將最新盤中 UDF 30m K 線追加到 D1 30m 歷史末尾
+ */
+export async function mergeRaw30mWithLiveUdf(rawBars, symbol) {
+  if (!Array.isArray(rawBars) || rawBars.length === 0) {
+    return { bars: [], liveMerged: false };
+  }
+  try {
+    const tail = await fetchUdfBars(symbol, "30m", 120, 400);
+    if (!tail || tail.length === 0) return { bars: rawBars, liveMerged: false };
+
+    const merged = rawBars.slice();
+    const lastBar = merged[merged.length - 1];
+    const lastLocalTime = String(lastBar.time || lastBar.date);
+    let liveMerged = false;
+
+    for (const uBar of tail) {
+      if (uBar.time > lastLocalTime) {
+        merged.push({
+          time: uBar.time,
+          date: uBar.time,
+          ts: uBar.ts,
+          open: uBar.open,
+          high: uBar.high,
+          low: uBar.low,
+          close: uBar.close,
+          volume: uBar.volume,
+        });
+        liveMerged = true;
+      } else if (uBar.time === lastLocalTime && uBar.volume !== lastBar.volume) {
+        merged[merged.length - 1] = {
+          ...lastBar,
+          open: uBar.open,
+          high: uBar.high,
+          low: uBar.low,
+          close: uBar.close,
+          volume: uBar.volume,
+        };
+        liveMerged = true;
+      }
+    }
+    return { bars: merged, liveMerged };
+  } catch (_) {
+    return { bars: rawBars, liveMerged: false };
+  }
+}
+

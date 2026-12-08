@@ -190,18 +190,50 @@ export function renderDashboardHtml() {
 
     .screener-hits {
       display: none;
-      flex-wrap: wrap;
-      gap: 8px;
-      margin-bottom: 14px;
-      padding: 8px 12px;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 16px;
+      padding: 12px 14px;
       background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
       font-family: var(--mono);
       font-size: 0.75rem;
-      align-items: center;
     }
     .screener-hits.open { display: flex; }
+    .scr-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .scr-presets {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .preset-btn {
+      background: var(--surface-elev);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 999px;
+      padding: 4px 10px;
+      cursor: pointer;
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      white-space: nowrap;
+    }
+    .preset-btn:hover { border-color: var(--amber); color: var(--amber); }
+    .scr-table-wrap {
+      max-height: 330px;
+      overflow: auto;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+    .scr-row { cursor: pointer; }
+    .scr-row:hover { background: rgba(240, 185, 11, 0.08); }
     .hit-pill {
       background: var(--surface-elev);
       border: 1px solid var(--border-strong);
@@ -607,7 +639,7 @@ export function renderDashboardHtml() {
     <header>
       <div class="brand">
         <h1>KLSE Pulse · 马股与权证量化看板及多周期回测终端</h1>
-        <p>GitHub Actions 每 30 分钟抓取清洗 · Antigravity SDK 结构化研判 · Cloudflare D1 边缘数据库 · KLSE UDF 多周期/权证实时代理</p>
+        <p>Cloudflare D1 全市场库 (1,410 只马股 · 20年日线 + 2年30分钟 + L2机构大单) · TradeWizard 免 Token 透视 · KLSE UDF 权证实时代理</p>
       </div>
       <div class="meta-strip">
         <span class="tag" id="storageTag">存储源: 加载中...</span>
@@ -629,18 +661,83 @@ export function renderDashboardHtml() {
       </div>
 
       <div class="screener-inline">
-        <span style="color:var(--muted)">D1 筛选:</span>
-        <select id="scrTrend">
-          <option value="">全部趋势</option>
-          <option value="UPTREND">UPTREND</option>
-          <option value="CONSOLIDATION">CONSOLIDATION</option>
-          <option value="DOWNTREND">DOWNTREND</option>
+        <span style="color:var(--muted)">全马 SQL 选股:</span>
+        <select id="scrMarket" title="板块 Market">
+          <option value="ALL">全部板块</option>
+          <option value="MAIN">MAIN 主板</option>
+          <option value="ACE">ACE 创业板</option>
+          <option value="REIT">REIT</option>
+          <option value="ETF">ETF</option>
         </select>
-        <input id="scrMaxRsi" type="number" value="100" min="5" max="100" style="width:74px" title="最大 RSI14" />
+        <select id="scrSyariah" title="清真状态">
+          <option value="">清真不限</option>
+          <option value="1">🕌 Syariah 清真</option>
+          <option value="0">非清真</option>
+        </select>
+        <select id="scrTrend" title="均线趋势">
+          <option value="">全部趋势</option>
+          <option value="UPTREND">UPTREND 多头</option>
+          <option value="CONSOLIDATION">CONSOLIDATION 震荡</option>
+          <option value="DOWNTREND">DOWNTREND 空头</option>
+        </select>
+        <select id="scrL2" title="TradeWizard L2 主力筛选">
+          <option value="">L2 状态不限</option>
+          <option value="PURE_BUY">💎 纯抢筹 (Pure Buy)</option>
+          <option value="NO_TRAP">🛡️ 排除诱多/对倒</option>
+          <option value="HAS_L2">仅看有 L2 大单</option>
+          <option value="DUMP_TRAP">🚨 诱多出货避雷</option>
+          <option value="WASH">⚠️ 对倒异动</option>
+        </select>
+        <input id="scrMaxRsi" type="number" value="100" min="5" max="100" style="width:66px" title="最大 RSI14 (100=不限)" />
+        <input id="scrMaxPe" type="number" placeholder="PE≤" min="1" max="500" style="width:66px" title="最大本益比 PE" />
+        <input id="scrMinDy" type="number" placeholder="DY≥%" min="0" max="50" step="0.5" style="width:68px" title="最小股息率 DY%" />
+        <input id="scrMinRoe" type="number" placeholder="ROE≥%" min="-50" max="200" step="1" style="width:72px" title="最小 ROE%" />
+        <select id="scrSort" title="排序字段">
+          <option value="smart_net">L2 净流↓</option>
+          <option value="buy_ratio_desc">主买比↓</option>
+          <option value="rsi_asc">RSI↑ 超卖</option>
+          <option value="dy_desc">股息 DY↓</option>
+          <option value="roe_desc">ROE↓</option>
+          <option value="pe_asc">PE↑ 低估</option>
+          <option value="mcap_desc">市值↓</option>
+          <option value="chg_desc">涨幅↓</option>
+        </select>
         <button id="scrRunBtn" class="btn-ghost" type="button">SQL 筛选</button>
       </div>
     </div>
-    <div id="screenerHits" class="screener-hits"></div>
+    <div class="scr-presets" id="scrPresetBar" style="margin-bottom:12px">
+      <span style="color:var(--muted);font-family:var(--mono);font-size:0.72rem">快捷选股雷达:</span>
+      <button type="button" class="preset-btn" data-preset="pure_buy">💎 L2纯抢筹</button>
+      <button type="button" class="preset-btn" data-preset="syariah_dy">🕌 清真高股息(DY≥4%)</button>
+      <button type="button" class="preset-btn" data-preset="oversold">📉 黄金坑超卖(RSI≤35)</button>
+      <button type="button" class="preset-btn" data-preset="growth">🚀 主板高ROE多头</button>
+      <button type="button" class="preset-btn" data-preset="traps">🚨 排雷警示(诱多/对倒)</button>
+    </div>
+    <div id="screenerHits" class="screener-hits">
+      <div class="scr-head">
+        <span id="scrSummaryText" style="color:var(--amber);font-weight:600">全市场筛选就绪</span>
+        <button id="scrCloseBtn" type="button" class="btn-ghost" style="padding:3px 9px;font-size:0.72rem">收起</button>
+      </div>
+      <div class="scr-table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>代码 / 简称</th>
+              <th>板块</th>
+              <th>现价 (RM)</th>
+              <th>涨跌%</th>
+              <th>RSI14</th>
+              <th>趋势</th>
+              <th>PE / DY% / ROE%</th>
+              <th>L2 主力</th>
+              <th>主买% / 净流</th>
+              <th>历史库</th>
+            </tr>
+          </thead>
+          <tbody id="scrTableBody"></tbody>
+        </table>
+      </div>
+    </div>
 
     <section class="ticker-strip" id="tickerStrip" aria-label="关注标的"></section>
 
@@ -781,6 +878,15 @@ export function renderDashboardHtml() {
             <option value="15m">15分K (15m)</option>
             <option value="5m">5分K (5m)</option>
             <option value="1m">1分K (1m)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="btCountback">历史深度 (K线数)</label>
+          <select id="btCountback">
+            <option value="500" selected>500 根 (~2年日K / 2月30m)</option>
+            <option value="1250">1,250 根 (~5年日K / 全量20年周K)</option>
+            <option value="2500">2,500 根 (~10年日K / 1年30m)</option>
+            <option value="6000">6,000 根 (20年全量日K / 2年全量30m)</option>
           </select>
         </div>
         <div class="field">
@@ -1198,13 +1304,16 @@ export function renderDashboardHtml() {
     async function selectSymbol(symbol, tfOverride = null) {
       const sym = String(symbol || "").trim().toUpperCase();
       const tf = tfOverride || state.selectedTf || "1d";
+      const cb = Number(document.getElementById("btCountback")?.value || 500);
       state.selectedSymbol = sym;
       state.selectedTf = tf;
       renderTfStrip();
 
-      const cacheKey = sym + ":" + tf;
+      const cacheKey = sym + ":" + tf + ":" + cb;
       if (!state.tickerCache[cacheKey]) {
-        const res = await fetch("/api/ticker/" + encodeURIComponent(sym) + "?tf=" + encodeURIComponent(tf));
+        const res = await fetch(
+          "/api/ticker/" + encodeURIComponent(sym) + "?tf=" + encodeURIComponent(tf) + "&countback=" + cb
+        );
         if (!res.ok) {
           const errJson = await res.json().catch(() => ({}));
           document.getElementById("btStatus").textContent = "加载失败: " + (errJson.error || res.status);
@@ -1214,6 +1323,7 @@ export function renderDashboardHtml() {
       }
 
       const data = state.tickerCache[cacheKey];
+      state.lastTickerData = data;
       const inLatest = (state.latest?.summaries || []).some((s) => s.symbol === sym);
       if (!inLatest && data.summary) {
         state.customSymbols[sym] = data.summary;
@@ -1227,8 +1337,11 @@ export function renderDashboardHtml() {
       const shortName = data.summary?.stockName && data.summary.stockName !== sym ? \` (\${data.summary.stockName})\` : "";
       const tfLabel = labelMap[tf] || tf;
       const barCount = Math.min(140, (data.bars || []).length);
+      const arch = data.archiveInfo
+        ? \` · 库 \${data.archiveInfo.totalBars}根 (\${data.archiveInfo.earliest}~\${data.archiveInfo.latest})\`
+        : "";
       document.getElementById("chartTitle").textContent =
-        \`\${sym}\${shortName} · \${tfLabel} 近\${barCount}根与布林带 (\${data.summary?.source || data.storageSource})\`;
+        \`\${sym}\${shortName} · \${tfLabel} 近\${barCount}根\${arch} (\${data.summary?.source || data.storageSource})\`;
       drawPriceChart(data);
       renderIndicatorKpis(data.summary);
       loadTradeWizardMicro(sym, data.summary?.close || 0);
@@ -1517,6 +1630,7 @@ export function renderDashboardHtml() {
         const payload = {
           symbol: document.getElementById("btSymbol").value,
           tf: document.getElementById("btTf").value,
+          countback: Number(document.getElementById("btCountback")?.value || 500),
           strategy: document.getElementById("btStrategy").value,
           initialCapital: Number(document.getElementById("btCapital").value),
           fastPeriod: Number(document.getElementById("btFast").value),
@@ -1588,6 +1702,92 @@ export function renderDashboardHtml() {
       }
     }
 
+    function escHtml(s) {
+      return String(s ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    async function runFullMarketScreener() {
+      const box = document.getElementById("screenerHits");
+      const summaryEl = document.getElementById("scrSummaryText");
+      const tbody = document.getElementById("scrTableBody");
+      const params = new URLSearchParams({ limit: "80" });
+      const market = document.getElementById("scrMarket")?.value || "";
+      const syariah = document.getElementById("scrSyariah")?.value || "";
+      const trend = document.getElementById("scrTrend")?.value || "";
+      const l2 = document.getElementById("scrL2")?.value || "";
+      const maxRsi = document.getElementById("scrMaxRsi")?.value || "100";
+      const maxPe = document.getElementById("scrMaxPe")?.value || "";
+      const minDy = document.getElementById("scrMinDy")?.value || "";
+      const minRoe = document.getElementById("scrMinRoe")?.value || "";
+      const sort = document.getElementById("scrSort")?.value || "smart_net";
+
+      if (market && market !== "ALL") params.set("market", market);
+      if (syariah !== "") params.set("syariah", syariah);
+      if (trend) params.set("trend", trend);
+      if (l2) params.set("l2", l2);
+      if (maxRsi) params.set("maxRsi", maxRsi);
+      if (maxPe) params.set("maxPe", maxPe);
+      if (minDy) params.set("minDy", minDy);
+      if (minRoe) params.set("minRoe", minRoe);
+      if (sort) params.set("sort", sort);
+
+      summaryEl.textContent = "正在查询 D1 全市场选股引擎...";
+      box.classList.add("open");
+      try {
+        const res = await fetch("/api/screener?" + params.toString());
+        const data = await res.json();
+        const rows = data.results || [];
+        const totalUni = data.totalUniverse ?? rows.length;
+        const matched = data.matchedCount ?? rows.length;
+        summaryEl.textContent =
+          \`D1 全市场库 \${totalUni} 只 · 符合条件 \${matched} 只（展示前 \${rows.length} 只，点击任意行立即切图 + 20Y/30m 回测）\`;
+
+        if (!rows.length) {
+          tbody.innerHTML = '<tr><td colspan="10" style="text-align:center;color:#8b949e">SQL 筛选无符合条件的标的，请放宽条件</td></tr>';
+          return;
+        }
+        tbody.innerHTML = rows.map((r) => {
+          const chg = Number(r.change_pct_1d || 0);
+          const syTag = r.syariah ? '<span class="mini-badge up" style="margin-left:4px">S</span>' : "";
+          const l2Cls = r.isDumpTrap || r.isWashTrading ? "down" : r.isPureBuy || r.smartNetRm > 0 ? "up" : "warn";
+          const l2Short = r.l2Status ? escHtml(String(r.l2Status).slice(0, 14)) : "--";
+          const netWan = r.hasL2 ? ((r.smartNetRm >= 0 ? "+" : "") + fmtNum(r.smartNetRm / 10000, 1) + "万") : "--";
+          const buyPct = r.hasL2 ? (fmtNum(r.activeBuyRatio, 0) + "%") : "--";
+          const histTxt = r.barsCount ? (r.barsCount + "日 · " + String(r.earliestDate || "").slice(0, 4) + "+") : (r.as_of_date || "--");
+          const peStr = r.pe > 0 ? fmtNum(r.pe, 1) : "--";
+          const dyStr = r.dy > 0 ? fmtNum(r.dy, 1) + "%" : "--";
+          const roeStr = typeof r.roe === "number" && r.roe !== 0 ? fmtNum(r.roe, 1) + "%" : "--";
+          return \`
+            <tr class="scr-row" data-sym="\${escHtml(r.symbol)}">
+              <td><strong>\${escHtml(r.symbol)}</strong> · \${escHtml(r.stockName || r.symbol)}\${syTag}</td>
+              <td>\${escHtml(r.market || "KLSE")}</td>
+              <td>RM \${fmtPrice(r.close)}</td>
+              <td class="\${chg >= 0 ? "up" : "down"}">\${fmtPct(chg)}</td>
+              <td class="\${(r.rsi14 ?? 50) <= 35 ? "up" : (r.rsi14 ?? 50) >= 70 ? "down" : ""}">\${fmtNum(r.rsi14, 1)}</td>
+              <td>\${escHtml(r.trend || "--")}</td>
+              <td>\${peStr} / \${dyStr} / \${roeStr}</td>
+              <td><span class="mini-badge \${l2Cls}">\${l2Short}</span></td>
+              <td class="\${r.smartNetRm >= 0 ? "up" : "down"}">\${buyPct} / \${netWan}</td>
+              <td style="color:var(--muted)">\${escHtml(histTxt)}</td>
+            </tr>
+          \`;
+        }).join("");
+
+        tbody.querySelectorAll("tr.scr-row").forEach((tr) => {
+          tr.addEventListener("click", () => {
+            const sym = tr.dataset.sym;
+            if (sym) selectSymbol(sym, state.selectedTf);
+          });
+        });
+      } catch (err) {
+        summaryEl.textContent = "选股查询失败: " + err.message;
+      }
+    }
+
     let searchTimer = null;
     function setupSearchAndScreener() {
       const input = document.getElementById("klseSearchInput");
@@ -1617,10 +1817,11 @@ export function renderDashboardHtml() {
               btn.type = "button";
               btn.className = "search-opt";
               const priceTxt = it.price > 0 ? "RM " + fmtPrice(it.price) : it.sector;
+              const srcBadge = it.source === "D1" ? "[D1库] " : "";
               btn.innerHTML = \`
                 <div style="min-width:0">
-                  <div><strong>\${it.stockCode}</strong> · \${it.stockName}</div>
-                  <div class="search-sub">\${it.companyName} (\${it.sector})</div>
+                  <div><strong>\${escHtml(it.stockCode)}</strong> · \${escHtml(it.stockName)}</div>
+                  <div class="search-sub">\${srcBadge}\${escHtml(it.companyName)} (\${escHtml(it.sector)})</div>
                 </div>
                 <span style="color:var(--amber);white-space:nowrap">\${priceTxt}</span>
               \`;
@@ -1640,30 +1841,48 @@ export function renderDashboardHtml() {
         if (!e.target.closest(".search-wrap")) dropdown.classList.remove("open");
       });
 
-      document.getElementById("scrRunBtn").addEventListener("click", async () => {
-        const trend = document.getElementById("scrTrend").value;
-        const maxRsi = document.getElementById("scrMaxRsi").value || 100;
-        const params = new URLSearchParams({ maxRsi: String(maxRsi) });
-        if (trend) params.set("trend", trend);
-        const res = await fetch("/api/screener?" + params.toString());
-        const data = await res.json();
-        const box = document.getElementById("screenerHits");
-        const rows = data.results || [];
-        if (!rows.length) {
-          box.innerHTML = '<span style="color:var(--muted)">SQL 筛选无符合条件的标的</span>';
-          box.classList.add("open");
-          return;
-        }
-        box.innerHTML = '<span style="color:var(--muted)">D1 命中 (' + rows.length + '):</span>';
-        for (const r of rows) {
-          const pill = document.createElement("button");
-          pill.type = "button";
-          pill.className = "hit-pill";
-          pill.textContent = \`\${r.symbol} (\${r.stockName || r.symbol}) · RSI \${fmtNum(r.rsi14, 1)} · \${r.trend}\`;
-          pill.onclick = () => selectSymbol(r.symbol, state.selectedTf);
-          box.appendChild(pill);
-        }
-        box.classList.add("open");
+      document.getElementById("scrRunBtn").addEventListener("click", runFullMarketScreener);
+      document.getElementById("scrCloseBtn")?.addEventListener("click", () => {
+        document.getElementById("screenerHits").classList.remove("open");
+      });
+
+      document.querySelectorAll("#scrPresetBar .preset-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.getElementById("scrMarket").value = "ALL";
+          document.getElementById("scrSyariah").value = "";
+          document.getElementById("scrTrend").value = "";
+          document.getElementById("scrL2").value = "";
+          document.getElementById("scrMaxRsi").value = "100";
+          document.getElementById("scrMaxPe").value = "";
+          document.getElementById("scrMinDy").value = "";
+          document.getElementById("scrMinRoe").value = "";
+          document.getElementById("scrSort").value = "smart_net";
+
+          const p = btn.dataset.preset;
+          if (p === "pure_buy") {
+            document.getElementById("scrL2").value = "PURE_BUY";
+            document.getElementById("scrSort").value = "smart_net";
+          } else if (p === "syariah_dy") {
+            document.getElementById("scrSyariah").value = "1";
+            document.getElementById("scrMinDy").value = "4";
+            document.getElementById("scrL2").value = "NO_TRAP";
+            document.getElementById("scrSort").value = "dy_desc";
+          } else if (p === "oversold") {
+            document.getElementById("scrMaxRsi").value = "35";
+            document.getElementById("scrL2").value = "NO_TRAP";
+            document.getElementById("scrSort").value = "rsi_asc";
+          } else if (p === "growth") {
+            document.getElementById("scrMarket").value = "MAIN";
+            document.getElementById("scrTrend").value = "UPTREND";
+            document.getElementById("scrMinRoe").value = "12";
+            document.getElementById("scrL2").value = "NO_TRAP";
+            document.getElementById("scrSort").value = "roe_desc";
+          } else if (p === "traps") {
+            document.getElementById("scrL2").value = "DUMP_TRAP";
+            document.getElementById("scrSort").value = "smart_net";
+          }
+          runFullMarketScreener();
+        });
       });
     }
 
@@ -1703,11 +1922,11 @@ export function renderDashboardHtml() {
     });
     document.getElementById("btSymbol").addEventListener("change", (e) => selectSymbol(e.target.value, state.selectedTf));
     document.getElementById("btTf").addEventListener("change", (e) => selectTimeframe(e.target.value));
+    document.getElementById("btCountback").addEventListener("change", () => selectSymbol(state.selectedSymbol, state.selectedTf));
     document.getElementById("runBtBtn").addEventListener("click", () => executeBacktest(false));
     document.getElementById("saveBtBtn").addEventListener("click", () => executeBacktest(true));
     window.addEventListener("resize", () => {
-      const td = state.tickerCache[state.selectedSymbol + ":" + state.selectedTf];
-      if (td) drawPriceChart(td);
+      if (state.lastTickerData) drawPriceChart(state.lastTickerData);
       const md = state.microCache[state.selectedSymbol];
       if (md) drawBsvChart(md.buySellStream || []);
     });

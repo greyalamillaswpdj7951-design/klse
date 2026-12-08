@@ -1,9 +1,14 @@
 import { runBacktest, STRATEGIES } from "./backtest.js";
 import {
+  aggregateDailyToWeekly,
+  decodeGzipOhlcvB64,
   enrichBarsWithIndicators,
   fetchUdfBars,
   fetchUdfSymbolMeta,
+  materializeTupleBars,
   mergeLocalWithLiveUdfDaily,
+  mergeRaw30mWithLiveUdf,
+  mergeRawDailyWithLiveUdf,
   normalizeTimeframe,
   searchUdfSymbols,
   summarizeUdfBars,
@@ -104,10 +109,281 @@ async function readStoredTicker(symbol, env) {
   return { data: SEED_TICKERS[sym] || null, storageSource: "bundled_seed" };
 }
 
+async function readUniverseMeta(symbol, env) {
+  if (!env || !env.DB || typeof env.DB.prepare !== "function") return null;
+  try {
+    const row = await env.DB.prepare(
+      `SELECT symbol, stock_name, company_name, market, sector, syariah, price, change_pct, week_52,
+              volume, eps, dps, nta, pe, dy, roe, ptbv, mcap_m, rsi14, sma20, sma50, trend,
+              bars_count, earliest_date, latest_date, data_source, updated_at
+       FROM klse_universe WHERE symbol = ?`
+    )
+      .bind(symbol)
+      .first();
+    if (!row) return null;
+    return {
+      symbol: row.symbol,
+      stockName: row.stock_name || row.symbol,
+      companyName: row.company_name || row.stock_name || row.symbol,
+      market: row.market || "MAIN",
+      subSector: row.market || "KLSE",
+      sector: row.sector || "KLSE",
+      syariah: Number(row.syariah || 0),
+      price: Number(row.price || 0),
+      changePct: Number(row.change_pct || 0),
+      week52: row.week_52 || "",
+      eps: Number(row.eps || 0),
+      dps: Number(row.dps || 0),
+      nta: Number(row.nta || 0),
+      pe: Number(row.pe || 0),
+      dy: Number(row.dy || 0),
+      roe: Number(row.roe || 0),
+      ptbv: Number(row.ptbv || 0),
+      mcapM: Number(row.mcap_m || 0),
+      mcap: Math.round(Number(row.mcap_m || 0) * 1e6),
+      barsCount: Number(row.bars_count || 0),
+      earliestDate: row.earliest_date || "",
+      latestDate: row.latest_date || "",
+      dataSource: row.data_source || "",
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+async function readD1L2Snapshot(symbol, env) {
+  if (!env || !env.DB || typeof env.DB.prepare !== "function") return null;
+  try {
+    const row = await env.DB.prepare(
+      `SELECT symbol, has_l2, smart_buy_shares, smart_sell_shares, smart_net_rm, active_buy_ratio,
+              buy_count_xl, sell_count_xl, churn, is_dump_trap, is_wash_trading,
+              is_pure_buy, is_zero_banker, status, rows_json, updated_at
+       FROM klse_l2_agg WHERE symbol = ?`
+    )
+      .bind(symbol)
+      .first();
+    if (!row) return null;
+    let rows = [];
+    try {
+      const parsed = JSON.parse(row.rows_json || "[]");
+      if (Array.isArray(parsed)) rows = parsed;
+    } catch (_) {}
+    return {
+      code: row.symbol,
+      hasL2: Number(row.has_l2) === 1,
+      rows,
+      smartBuyShares: Number(row.smart_buy_shares || 0),
+      smartSellShares: Number(row.smart_sell_shares || 0),
+      smartNetRm: Number(row.smart_net_rm || 0),
+      activeBuyRatio: Number(row.active_buy_ratio ?? 50),
+      buyCountXl: Number(row.buy_count_xl || 0),
+      sellCountXl: Number(row.sell_count_xl || 0),
+      churn: Number(row.churn || 0),
+      isDumpTrap: Number(row.is_dump_trap) === 1,
+      isWashTrading: Number(row.is_wash_trading) === 1,
+      isPureBuy: Number(row.is_pure_buy) === 1,
+      isZeroBanker: Number(row.is_zero_banker) === 1,
+      status: row.status || "未知/無L2數據",
+      updatedAt: row.updated_at || null,
+      source: "cloudflare_d1_l2",
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+async function searchD1Universe(query, env) {
+  if (!env || !env.DB || typeof env.DB.prepare !== "function") return [];
+  const q = String(query || "").trim().toUpperCase();
+  if (!q || q.length < 1) return [];
+  try {
+    const like = `%${q}%`;
+    const prefix = `${q}%`;
+    const res = await env.DB.prepare(
+      `SELECT symbol, stock_name, company_name, sector, market, syariah, price, change_pct,
+              pe, dy, roe, mcap_m, rsi14, trend, bars_count
+       FROM klse_universe
+       WHERE symbol LIKE ? OR UPPER(stock_name) LIKE ? OR UPPER(company_name) LIKE ?
+       ORDER BY CASE WHEN symbol = ? THEN 0 WHEN symbol LIKE ? OR UPPER(stock_name) LIKE ? THEN 1 ELSE 2 END,
+                COALESCE(mcap_m, 0) DESC
+       LIMIT 15`
+    )
+      .bind(like, like, like, q, prefix, prefix)
+      .all();
+    return (res?.results || []).map((r) => ({
+      stockCode: r.symbol,
+      stockName: r.stock_name || r.symbol,
+      companyName: r.company_name || r.stock_name || r.symbol,
+      sector: r.sector || "KLSE",
+      market: r.market || "MAIN",
+      syariah: Number(r.syariah || 0),
+      price: Number(r.price || 0),
+      changePct: Number(r.change_pct || 0),
+      pe: Number(r.pe || 0),
+      dy: Number(r.dy || 0),
+      roe: Number(r.roe || 0),
+      mcapM: Number(r.mcap_m || 0),
+      mcap: Math.round(Number(r.mcap_m || 0) * 1e6),
+      rsi14: r.rsi14 === null || r.rsi14 === undefined ? null : Number(r.rsi14),
+      trend: r.trend || null,
+      barsCount: Number(r.bars_count || 0),
+      source: "D1",
+    }));
+  } catch (_) {
+    return [];
+  }
+}
+
+async function readD1ArchiveHistory(sym, tf, env, countback, mergeLive) {
+  if (!env || !env.DB || typeof env.DB.prepare !== "function") return null;
+  if (tf !== "1d" && tf !== "1w" && tf !== "30m") return null;
+
+  try {
+    if (tf === "1d" || tf === "1w") {
+      const [row, meta] = await Promise.all([
+        env.DB.prepare(
+          `SELECT source, earliest_date, latest_date, bars_count, ohlcv_gz_b64
+           FROM klse_history_20y WHERE symbol = ?`
+        )
+          .bind(sym)
+          .first(),
+        readUniverseMeta(sym, env),
+      ]);
+      if (!row || !row.ohlcv_gz_b64) return null;
+
+      const rawTuples = await decodeGzipOhlcvB64(row.ohlcv_gz_b64, `1d:${sym}:${row.latest_date || ""}`);
+      if (!rawTuples || rawTuples.length === 0) return null;
+
+      const dailyLimit = tf === "1w"
+        ? Math.min(rawTuples.length, Math.max(countback * 5 + 320, 1500))
+        : Math.min(rawTuples.length, countback + 60);
+      let rawBars = materializeTupleBars(rawTuples, dailyLimit);
+      let liveMerged = false;
+
+      if (mergeLive && isKlseCode(sym)) {
+        const merged = await mergeRawDailyWithLiveUdf(rawBars, sym);
+        rawBars = merged.bars;
+        liveMerged = merged.liveMerged;
+      }
+
+      let prepared = tf === "1w" ? aggregateDailyToWeekly(rawBars) : rawBars;
+      if (prepared.length > countback + 60) {
+        prepared = prepared.slice(prepared.length - (countback + 60));
+      }
+      let bars = enrichBarsWithIndicators(prepared, tf);
+      if (bars.length > countback) {
+        bars = bars.slice(bars.length - countback);
+      }
+
+      const srcLabel = `d1_20y_${row.source || "archive"}${liveMerged ? "+live_udf" : ""}`;
+      const summary = summarizeUdfBars(sym, bars, meta, tf, srcLabel);
+      if (summary && meta) {
+        summary.syariah = meta.syariah;
+        summary.pe = meta.pe;
+        summary.dy = meta.dy;
+        summary.roe = meta.roe;
+        summary.mcapM = meta.mcapM;
+        summary.sector = meta.sector;
+        summary.market = meta.market;
+      }
+
+      return {
+        data: {
+          symbol: sym,
+          timeframe: tf,
+          liveMerged,
+          updatedAt: bars[bars.length - 1]?.date || row.latest_date,
+          meta,
+          archiveInfo: {
+            table: "klse_history_20y",
+            source: row.source,
+            earliest: row.earliest_date,
+            latest: row.latest_date,
+            totalBars: Number(row.bars_count || rawTuples.length),
+            returnedBars: bars.length,
+          },
+          summary,
+          bars,
+        },
+        storageSource: liveMerged ? "cloudflare_d1_20y+klse_udf" : "cloudflare_d1_20y",
+      };
+    }
+
+    // tf === "30m"
+    const [row, meta] = await Promise.all([
+      env.DB.prepare(
+        `SELECT source, earliest_time, latest_time, bars_count, ohlcv_gz_b64
+         FROM klse_history_30m WHERE symbol = ?`
+      )
+        .bind(sym)
+        .first(),
+      readUniverseMeta(sym, env),
+    ]);
+    if (!row || !row.ohlcv_gz_b64) return null;
+
+    const rawTuples = await decodeGzipOhlcvB64(row.ohlcv_gz_b64, `30m:${sym}:${row.latest_time || ""}`);
+    if (!rawTuples || rawTuples.length === 0) return null;
+
+    let rawBars = materializeTupleBars(rawTuples, Math.min(rawTuples.length, countback + 60));
+    let liveMerged = false;
+    if (mergeLive && isKlseCode(sym)) {
+      const merged = await mergeRaw30mWithLiveUdf(rawBars, sym);
+      rawBars = merged.bars;
+      liveMerged = merged.liveMerged;
+    }
+    let bars = enrichBarsWithIndicators(rawBars, "30m");
+    if (bars.length > countback) {
+      bars = bars.slice(bars.length - countback);
+    }
+
+    const srcLabel = `d1_30m_${row.source || "archive"}${liveMerged ? "+live_udf" : ""}`;
+    const summary = summarizeUdfBars(sym, bars, meta, "30m", srcLabel);
+    if (summary && meta) {
+      summary.syariah = meta.syariah;
+      summary.pe = meta.pe;
+      summary.dy = meta.dy;
+      summary.roe = meta.roe;
+      summary.mcapM = meta.mcapM;
+      summary.sector = meta.sector;
+      summary.market = meta.market;
+    }
+
+    return {
+      data: {
+        symbol: sym,
+        timeframe: "30m",
+        liveMerged,
+        updatedAt: bars[bars.length - 1]?.time || row.latest_time,
+        meta,
+        archiveInfo: {
+          table: "klse_history_30m",
+          source: row.source,
+          earliest: row.earliest_time,
+          latest: row.latest_time,
+          totalBars: Number(row.bars_count || rawTuples.length),
+          returnedBars: bars.length,
+        },
+        summary,
+        bars,
+      },
+      storageSource: liveMerged ? "cloudflare_d1_30m+klse_udf" : "cloudflare_d1_30m",
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
 async function readTickerForTimeframe(symbolInput, tfInput = "1d", env = {}, countback = 500, mergeLive = true) {
   const sym = String(symbolInput || "").trim().toUpperCase();
   const tf = normalizeTimeframe(tfInput);
 
+  // 1) D1 20-year daily/weekly & 2-year 30m archives first (covers all 1,390+ KLSE tickers)
+  const archived = await readD1ArchiveHistory(sym, tf, env, countback, mergeLive);
+  if (archived && archived.data) {
+    return archived;
+  }
+
+  // 2) Stored watchlist / test snapshot fallback (ticker_series, R2, seed_data)
   const stored = await readStoredTicker(sym, env);
   if (tf === "1d" && stored.data && Array.isArray(stored.data.bars)) {
     let bars = stored.data.bars;
@@ -133,6 +409,10 @@ async function readTickerForTimeframe(symbolInput, tfInput = "1d", env = {}, cou
       }
     }
 
+    if (bars.length > countback) {
+      bars = bars.slice(bars.length - countback);
+    }
+
     return {
       data: {
         ...stored.data,
@@ -149,7 +429,7 @@ async function readTickerForTimeframe(symbolInput, tfInput = "1d", env = {}, cou
     return { data: null, storageSource: stored.storageSource };
   }
 
-  // Live KLSE Screener UDF fallback for non-1d timeframes (1m..4h, 1w) or searched stocks/warrants
+  // 3) Live KLSE Screener UDF fallback for non-archived timeframes (1m..4h) or warrants (11551L)
   const [rawBars, meta] = await Promise.all([
     fetchUdfBars(sym, tf, countback),
     fetchUdfSymbolMeta(sym),
@@ -174,12 +454,186 @@ async function readTickerForTimeframe(symbolInput, tfInput = "1d", env = {}, cou
 }
 
 async function screenTickers(url, env) {
-  const maxRsi = url.searchParams.has("maxRsi")
+  const maxRsi = url.searchParams.has("maxRsi") && url.searchParams.get("maxRsi") !== ""
     ? Number(url.searchParams.get("maxRsi"))
     : 100;
-  const trend = (url.searchParams.get("trend") || "").toUpperCase();
+  const minRsi = url.searchParams.has("minRsi") && url.searchParams.get("minRsi") !== ""
+    ? Number(url.searchParams.get("minRsi"))
+    : null;
+  const trend = (url.searchParams.get("trend") || "").trim().toUpperCase();
+  const market = (url.searchParams.get("market") || "").trim().toUpperCase();
+  const syariahParam = url.searchParams.get("syariah");
+  const l2 = (url.searchParams.get("l2") || "").trim().toUpperCase();
+  const q = (url.searchParams.get("q") || "").trim().toUpperCase();
+  const maxPe = url.searchParams.has("maxPe") && url.searchParams.get("maxPe") !== ""
+    ? Number(url.searchParams.get("maxPe"))
+    : null;
+  const minDy = url.searchParams.has("minDy") && url.searchParams.get("minDy") !== ""
+    ? Number(url.searchParams.get("minDy"))
+    : null;
+  const minRoe = url.searchParams.has("minRoe") && url.searchParams.get("minRoe") !== ""
+    ? Number(url.searchParams.get("minRoe"))
+    : null;
+  const minMcap = url.searchParams.has("minMcap") && url.searchParams.get("minMcap") !== ""
+    ? Number(url.searchParams.get("minMcap"))
+    : null;
+  const minBuyRatio = url.searchParams.has("minBuyRatio") && url.searchParams.get("minBuyRatio") !== ""
+    ? Number(url.searchParams.get("minBuyRatio"))
+    : null;
+  const sortKey = (url.searchParams.get("sort") || "smart_net").trim().toLowerCase();
+  const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") || 80)));
+  const offset = Math.max(0, Number(url.searchParams.get("offset") || 0));
 
   if (env && env.DB && typeof env.DB.prepare === "function") {
+    // Check if full KLSE universe table is populated
+    let universeCount = 0;
+    try {
+      const cntRow = await env.DB.prepare("SELECT COUNT(*) AS cnt FROM klse_universe").first();
+      universeCount = Number(cntRow?.cnt || 0);
+    } catch (_) {}
+
+    if (universeCount > 0) {
+      const conds = [];
+      const params = [];
+
+      if (q) {
+        const like = `%${q}%`;
+        conds.push("(u.symbol LIKE ? OR UPPER(u.stock_name) LIKE ? OR UPPER(u.company_name) LIKE ?)");
+        params.push(like, like, like);
+      }
+      if (market && market !== "ALL") {
+        conds.push("UPPER(u.market) = ?");
+        params.push(market);
+      }
+      if (syariahParam === "1" || syariahParam === "true") {
+        conds.push("u.syariah = 1");
+      } else if (syariahParam === "0" || syariahParam === "false") {
+        conds.push("u.syariah = 0");
+      }
+      if (trend && ["UPTREND", "DOWNTREND", "CONSOLIDATION"].includes(trend)) {
+        conds.push("u.trend = ?");
+        params.push(trend);
+      }
+      if (Number.isFinite(maxRsi) && maxRsi < 100) {
+        conds.push("u.rsi14 IS NOT NULL AND u.rsi14 <= ?");
+        params.push(maxRsi);
+      }
+      if (minRsi !== null && Number.isFinite(minRsi) && minRsi > 0) {
+        conds.push("u.rsi14 IS NOT NULL AND u.rsi14 >= ?");
+        params.push(minRsi);
+      }
+      if (maxPe !== null && Number.isFinite(maxPe) && maxPe > 0) {
+        conds.push("u.pe IS NOT NULL AND u.pe > 0 AND u.pe <= ?");
+        params.push(maxPe);
+      }
+      if (minDy !== null && Number.isFinite(minDy) && minDy > 0) {
+        conds.push("u.dy IS NOT NULL AND u.dy >= ?");
+        params.push(minDy);
+      }
+      if (minRoe !== null && Number.isFinite(minRoe)) {
+        conds.push("u.roe IS NOT NULL AND u.roe >= ?");
+        params.push(minRoe);
+      }
+      if (minMcap !== null && Number.isFinite(minMcap) && minMcap > 0) {
+        conds.push("u.mcap_m IS NOT NULL AND u.mcap_m >= ?");
+        params.push(minMcap);
+      }
+      if (l2 === "PURE_BUY") {
+        conds.push("l.is_pure_buy = 1");
+      } else if (l2 === "HAS_L2") {
+        conds.push("l.has_l2 = 1");
+      } else if (l2 === "NO_TRAP") {
+        conds.push("COALESCE(l.is_dump_trap, 0) = 0 AND COALESCE(l.is_wash_trading, 0) = 0");
+      } else if (l2 === "DUMP_TRAP") {
+        conds.push("l.is_dump_trap = 1");
+      } else if (l2 === "WASH") {
+        conds.push("l.is_wash_trading = 1");
+      }
+      if (minBuyRatio !== null && Number.isFinite(minBuyRatio) && minBuyRatio > 0) {
+        conds.push("l.has_l2 = 1 AND l.active_buy_ratio >= ?");
+        params.push(minBuyRatio);
+      }
+
+      const whereSql = conds.length > 0 ? `WHERE ${conds.join(" AND ")}` : "";
+      const sortMap = {
+        smart_net: "COALESCE(l.smart_net_rm, -1000000000) DESC, COALESCE(l.active_buy_ratio, 0) DESC, COALESCE(u.mcap_m, 0) DESC",
+        rsi_asc: "CASE WHEN u.rsi14 IS NULL THEN 1 ELSE 0 END ASC, u.rsi14 ASC, COALESCE(u.mcap_m, 0) DESC",
+        rsi_desc: "COALESCE(u.rsi14, -1) DESC",
+        dy_desc: "COALESCE(u.dy, -1) DESC, COALESCE(u.mcap_m, 0) DESC",
+        roe_desc: "COALESCE(u.roe, -999) DESC, COALESCE(u.mcap_m, 0) DESC",
+        pe_asc: "CASE WHEN u.pe > 0 THEN 0 ELSE 1 END ASC, COALESCE(u.pe, 999999) ASC",
+        mcap_desc: "COALESCE(u.mcap_m, -1) DESC",
+        chg_desc: "COALESCE(u.change_pct, -999) DESC",
+        buy_ratio_desc: "COALESCE(l.active_buy_ratio, -1) DESC, COALESCE(l.smart_net_rm, 0) DESC",
+      };
+      const orderBy = sortMap[sortKey] || sortMap.smart_net;
+
+      const countSql = `SELECT COUNT(*) AS matched
+                        FROM klse_universe u
+                        LEFT JOIN klse_l2_agg l ON u.symbol = l.symbol
+                        ${whereSql}`;
+      const listSql = `SELECT u.symbol, u.stock_name, u.company_name, u.market, u.sector, u.syariah,
+                              u.price, u.change_pct, u.pe, u.dy, u.roe, u.ptbv, u.mcap_m,
+                              u.rsi14, u.sma20, u.sma50, u.trend, u.bars_count, u.earliest_date, u.latest_date, u.data_source,
+                              l.has_l2, l.smart_net_rm, l.active_buy_ratio, l.buy_count_xl, l.sell_count_xl,
+                              l.churn, l.is_pure_buy, l.is_dump_trap, l.is_wash_trading, l.status AS l2_status
+                       FROM klse_universe u
+                       LEFT JOIN klse_l2_agg l ON u.symbol = l.symbol
+                       ${whereSql}
+                       ORDER BY ${orderBy}
+                       LIMIT ? OFFSET ?`;
+
+      const [matchedRow, listRes] = await Promise.all([
+        env.DB.prepare(countSql).bind(...params).first(),
+        env.DB.prepare(listSql).bind(...params, limit, offset).all(),
+      ]);
+
+      const results = (listRes?.results || []).map((r) => ({
+        symbol: r.symbol,
+        stockName: r.stock_name || r.symbol,
+        companyName: r.company_name || r.stock_name || r.symbol,
+        market: r.market || "MAIN",
+        sector: r.sector || "KLSE",
+        syariah: Number(r.syariah || 0),
+        as_of_date: r.latest_date || "",
+        close: Number(r.price || 0),
+        change_pct_1d: Number(r.change_pct || 0),
+        pe: Number(r.pe || 0),
+        dy: Number(r.dy || 0),
+        roe: Number(r.roe || 0),
+        ptbv: Number(r.ptbv || 0),
+        mcapM: Number(r.mcap_m || 0),
+        rsi14: r.rsi14 === null || r.rsi14 === undefined ? null : Number(r.rsi14),
+        sma20: r.sma20 === null || r.sma20 === undefined ? null : Number(r.sma20),
+        sma50: r.sma50 === null || r.sma50 === undefined ? null : Number(r.sma50),
+        trend: r.trend || "CONSOLIDATION",
+        barsCount: Number(r.bars_count || 0),
+        earliestDate: r.earliest_date || "",
+        latestDate: r.latest_date || "",
+        dataSource: r.data_source || "",
+        hasL2: Number(r.has_l2) === 1,
+        smartNetRm: Number(r.smart_net_rm || 0),
+        activeBuyRatio: Number(r.active_buy_ratio ?? 50),
+        buyCountXl: Number(r.buy_count_xl || 0),
+        sellCountXl: Number(r.sell_count_xl || 0),
+        churn: Number(r.churn || 0),
+        isPureBuy: Number(r.is_pure_buy) === 1,
+        isDumpTrap: Number(r.is_dump_trap) === 1,
+        isWashTrading: Number(r.is_wash_trading) === 1,
+        l2Status: r.l2_status || "無L2",
+      }));
+
+      return {
+        storageSource: "cloudflare_d1_universe",
+        totalUniverse: universeCount,
+        matchedCount: Number(matchedRow?.matched || results.length),
+        limit,
+        offset,
+        results,
+      };
+    }
+
+    // Legacy / empty-universe unit test fallback via ticker_series
     const conditions = ["rsi14 <= ?"];
     const params = [Number.isFinite(maxRsi) ? maxRsi : 100];
     if (trend && ["UPTREND", "DOWNTREND", "CONSOLIDATION"].includes(trend)) {
@@ -210,6 +664,8 @@ async function screenTickers(url, env) {
     });
     return {
       storageSource: "cloudflare_d1",
+      totalUniverse: results.length,
+      matchedCount: results.length,
       results,
     };
   }
@@ -220,7 +676,12 @@ async function screenTickers(url, env) {
     if (trend && s.trend !== trend) return false;
     return true;
   });
-  return { storageSource, results: rows };
+  return {
+    storageSource,
+    totalUniverse: rows.length,
+    matchedCount: rows.length,
+    results: rows,
+  };
 }
 
 async function saveBacktestRun(env, symbol, result) {
@@ -306,13 +767,33 @@ export async function handleRequest(request, env = {}) {
 
   if (request.method === "GET" && path === "/api/klse/search") {
     const q = url.searchParams.get("q") || url.searchParams.get("query") || "";
-    const items = await searchUdfSymbols(q);
-    return jsonResponse({ query: q, count: items.length, results: items });
+    const trimmed = String(q).trim();
+    const [d1Items, udfItems] = await Promise.all([
+      searchD1Universe(trimmed, env),
+      trimmed.length >= 2 ? searchUdfSymbols(trimmed) : Promise.resolve([]),
+    ]);
+    const merged = [];
+    const seen = new Set();
+    for (const it of d1Items) {
+      if (!it || !it.stockCode || seen.has(it.stockCode)) continue;
+      seen.add(it.stockCode);
+      merged.push(it);
+    }
+    for (const it of udfItems) {
+      if (!it || !it.stockCode || seen.has(it.stockCode)) continue;
+      seen.add(it.stockCode);
+      merged.push(it);
+    }
+    return jsonResponse({ query: q, count: merged.length, results: merged.slice(0, 20) });
   }
 
   if (request.method === "GET" && path === "/api/klse/symbol") {
     const symbol = (url.searchParams.get("symbol") || "").trim().toUpperCase();
-    const meta = await fetchUdfSymbolMeta(symbol);
+    const [uMeta, udfMeta] = await Promise.all([
+      readUniverseMeta(symbol, env),
+      fetchUdfSymbolMeta(symbol),
+    ]);
+    const meta = uMeta || udfMeta;
     if (!meta) return jsonResponse({ error: `Symbol not found: ${symbol}` }, 404);
     return jsonResponse({ symbol, meta });
   }
@@ -320,7 +801,7 @@ export async function handleRequest(request, env = {}) {
   if (request.method === "GET" && path === "/api/klse/history") {
     const symbol = (url.searchParams.get("symbol") || "1155").trim().toUpperCase();
     const tf = normalizeTimeframe(url.searchParams.get("tf") || url.searchParams.get("resolution") || "1d");
-    const countback = Math.min(2500, Math.max(60, Number(url.searchParams.get("countback") || 500)));
+    const countback = Math.min(6000, Math.max(60, Number(url.searchParams.get("countback") || 500)));
     try {
       const [rawBars, meta] = await Promise.all([
         fetchUdfBars(symbol, tf, countback),
@@ -351,8 +832,24 @@ export async function handleRequest(request, env = {}) {
       return jsonResponse({ error: `Invalid symbol: ${symbol}` }, 400);
     }
     const priceHint = Number(url.searchParams.get("price") || 0);
-    const bundle = await fetchStockFundamentalBundle(symbol, Number.isFinite(priceHint) ? priceHint : 0);
-    return jsonResponse(bundle);
+    const preferD1 = url.searchParams.get("d1") === "1";
+    const [bundle, d1L2, universeMeta] = await Promise.all([
+      fetchStockFundamentalBundle(symbol, Number.isFinite(priceHint) ? priceHint : 0),
+      readD1L2Snapshot(symbol, env),
+      readUniverseMeta(symbol, env),
+    ]);
+    const finalBundle = {
+      ...(bundle || { code: symbol }),
+      universeMeta: universeMeta || null,
+    };
+    if ((preferD1 || !finalBundle.smartMoney?.hasL2) && d1L2) {
+      finalBundle.smartMoney = d1L2;
+      finalBundle.l2Source = "cloudflare_d1_l2";
+    } else if (finalBundle.smartMoney?.hasL2) {
+      finalBundle.l2Source = "live_tradewizard";
+      finalBundle.d1L2Fallback = d1L2 || null;
+    }
+    return jsonResponse(finalBundle);
   }
 
   if (request.method === "GET" && path.startsWith("/api/klse/smart-money/")) {
@@ -361,9 +858,13 @@ export async function handleRequest(request, env = {}) {
       return jsonResponse({ error: `Invalid symbol: ${symbol}` }, 400);
     }
     const priceHint = Number(url.searchParams.get("price") || 0);
-    const agg = await fetchSmartMoneyAgg(symbol, Number.isFinite(priceHint) ? priceHint : 0);
-    if (!agg) return jsonResponse({ error: `Smart money unavailable: ${symbol}` }, 502);
-    return jsonResponse(agg);
+    const [agg, d1L2] = await Promise.all([
+      fetchSmartMoneyAgg(symbol, Number.isFinite(priceHint) ? priceHint : 0),
+      readD1L2Snapshot(symbol, env),
+    ]);
+    const chosen = (agg && agg.hasL2) ? agg : (d1L2 || agg);
+    if (!chosen) return jsonResponse({ error: `Smart money unavailable: ${symbol}` }, 502);
+    return jsonResponse(chosen);
   }
 
   if (request.method === "GET" && path.startsWith("/api/klse/actions/")) {
@@ -378,7 +879,7 @@ export async function handleRequest(request, env = {}) {
   if (request.method === "GET" && path.startsWith("/api/ticker/")) {
     const symbol = decodeURIComponent(path.slice("/api/ticker/".length)).toUpperCase();
     const tf = normalizeTimeframe(url.searchParams.get("tf") || "1d");
-    const countback = Math.min(2500, Math.max(60, Number(url.searchParams.get("countback") || 500)));
+    const countback = Math.min(6000, Math.max(60, Number(url.searchParams.get("countback") || 500)));
     const mergeLive = url.searchParams.get("live") !== "0";
     try {
       const { data, storageSource } = await readTickerForTimeframe(
@@ -410,7 +911,7 @@ export async function handleRequest(request, env = {}) {
       const body = await request.json();
       const symbol = String(body.symbol || "1155").trim().toUpperCase();
       const tf = normalizeTimeframe(body.tf || body.timeframe || "1d");
-      const countback = Math.min(2500, Math.max(120, Number(body.countback || 500)));
+      const countback = Math.min(6000, Math.max(120, Number(body.countback || 500)));
       const { data, storageSource } = await readTickerForTimeframe(
         symbol,
         tf,

@@ -4,6 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 import { runBacktest } from "../src/backtest.js";
 import { handleRequest } from "../src/index.js";
 import {
@@ -240,3 +241,214 @@ test("Worker handleRequest reads from Cloudflare D1, filters screener, and saves
   assert.equal(histJson.runs.length, 1);
   assert.equal(histJson.runs[0].strategy, "macd_momentum");
 });
+
+function makeFullUniverseD1() {
+  const db = new DatabaseSync(":memory:");
+  db.exec(schemaSql);
+
+  const now = "2026-12-08T08:00:00Z";
+  // 250 daily weekday tuples for 5102 (enough for >40 ISO weeks and 200+ daily bars)
+  const tuplesDaily = [];
+  let px = 1.65;
+  const startDt = new Date(Date.UTC(2025, 11, 1));
+  for (let i = 0; i < 360 && tuplesDaily.length < 240; i++) {
+    const dt = new Date(startDt.getTime() + i * 86400000);
+    const dow = dt.getUTCDay();
+    if (dow === 0 || dow === 6) continue;
+    const dStr = dt.toISOString().slice(0, 10);
+    px = Math.max(0.8, Number((px + Math.sin(tuplesDaily.length / 7) * 0.04 + 0.003).toFixed(4)));
+    tuplesDaily.push([
+      dStr,
+      Number((px - 0.01).toFixed(4)),
+      Number((px + 0.03).toFixed(4)),
+      Number((px - 0.02).toFixed(4)),
+      px,
+      1500000,
+    ]);
+  }
+  const gzDaily = gzipSync(Buffer.from(JSON.stringify(tuplesDaily))).toString("base64");
+
+  const tuples30m = [];
+  for (let i = 0; i < 160; i++) {
+    const dayIdx = Math.floor(i / 8);
+    const slot = i % 8;
+    const hh = String(9 + Math.floor(slot / 2)).padStart(2, "0");
+    const mm = slot % 2 === 0 ? "00" : "30";
+    const dt = new Date(Date.UTC(2026, 10, 1 + dayIdx));
+    const ts = `${dt.toISOString().slice(0, 10)} ${hh}:${mm}`;
+    const c = Number((1.72 + Math.sin(i / 5) * 0.05).toFixed(4));
+    tuples30m.push([ts, Number((c - 0.01).toFixed(4)), Number((c + 0.02).toFixed(4)), Number((c - 0.02).toFixed(4)), c, 450000]);
+  }
+  const gz30m = gzipSync(Buffer.from(JSON.stringify(tuples30m))).toString("base64");
+
+  db.prepare(
+    `INSERT INTO klse_universe (
+       symbol, stock_name, company_name, market, sector, syariah, price, change_pct,
+       pe, dy, roe, mcap_m, rsi14, sma20, sma50, trend, bars_count, earliest_date, latest_date, data_source, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    "5102", "GCB", "Guan Chong Berhad", "MAIN", "Consumer Products", 1, 1.85, 2.21,
+    9.4, 4.8, 16.5, 2180.0, 32.4, 1.80, 1.72, "UPTREND", tuplesDaily.length,
+    tuplesDaily[0][0], tuplesDaily[tuplesDaily.length - 1][0], "yfinance", now
+  );
+
+  db.prepare(
+    `INSERT INTO klse_universe (
+       symbol, stock_name, company_name, market, sector, syariah, price, change_pct,
+       pe, dy, roe, mcap_m, rsi14, sma20, sma50, trend, bars_count, earliest_date, latest_date, data_source, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    "1155", "MAYBANK", "Malayan Banking Berhad", "MAIN", "Financial Services", 0, 10.18, 0.5,
+    12.5, 5.9, 10.8, 122000.0, 62.0, 10.05, 9.95, "UPTREND", 240,
+    "2005-01-03", "2026-12-08", "yfinance", now
+  );
+
+  db.prepare(
+    `INSERT INTO klse_l2_agg (
+       symbol, has_l2, smart_buy_shares, smart_sell_shares, smart_net_rm, active_buy_ratio,
+       buy_count_xl, sell_count_xl, churn, is_dump_trap, is_wash_trading, is_pure_buy, is_zero_banker,
+       status, rows_json, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    "5102", 1, 350000, 0, 647500, 74.5,
+    6, 0, 0.0, 0, 0, 1, 0,
+    "💎 纯抢筹 (XL买盘碾压)",
+    JSON.stringify([{ price: 1.85, totalVol: 500000, buyVol: 375000, sellVol: 125000, buyXL: 350000, buyXXL: 0, sellXL: 0, sellXXL: 0, netSmartShares: 350000 }]),
+    now
+  );
+
+  db.prepare(
+    `INSERT INTO klse_l2_agg (
+       symbol, has_l2, smart_buy_shares, smart_sell_shares, smart_net_rm, active_buy_ratio,
+       buy_count_xl, sell_count_xl, churn, is_dump_trap, is_wash_trading, is_pure_buy, is_zero_banker,
+       status, rows_json, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    "1155", 1, 10000, 180000, -1730600, 31.0,
+    1, 5, 0.12, 1, 0, 0, 0,
+    "🚨 诱多出货避雷", "[]", now
+  );
+
+  db.prepare(
+    `INSERT INTO klse_history_20y (symbol, source, earliest_date, latest_date, bars_count, ohlcv_gz_b64, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).run("5102", "yfinance", tuplesDaily[0][0], tuplesDaily[tuplesDaily.length - 1][0], tuplesDaily.length, gzDaily, now);
+
+  db.prepare(
+    `INSERT INTO klse_history_30m (symbol, source, earliest_time, latest_time, bars_count, ohlcv_gz_b64, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).run("5102", "klsescreener_udf", tuples30m[0][0], tuples30m[tuples30m.length - 1][0], tuples30m.length, gz30m, now);
+
+  return {
+    prepare(sql) {
+      let bound = [];
+      const api = {
+        bind(...args) {
+          bound = args;
+          return api;
+        },
+        async first() {
+          return db.prepare(sql).get(...bound) ?? null;
+        },
+        async all() {
+          return { success: true, results: db.prepare(sql).all(...bound) };
+        },
+        async run() {
+          const info = db.prepare(sql).run(...bound);
+          return { success: true, meta: { changes: info.changes } };
+        },
+      };
+      return api;
+    },
+  };
+}
+
+test("Full KLSE universe D1 screener filters by Syariah, valuation, RSI, and L2 Pure Buy", async () => {
+  const env = { DB: makeFullUniverseD1() };
+
+  const resPure = await handleRequest(
+    new Request("https://example.com/api/screener?syariah=1&l2=PURE_BUY&minDy=4&maxRsi=35&sort=smart_net"),
+    env
+  );
+  assert.equal(resPure.status, 200);
+  const pureJson = await resPure.json();
+  assert.equal(pureJson.storageSource, "cloudflare_d1_universe");
+  assert.equal(pureJson.totalUniverse, 2);
+  assert.equal(pureJson.matchedCount, 1);
+  assert.equal(pureJson.results[0].symbol, "5102");
+  assert.equal(pureJson.results[0].isPureBuy, true);
+  assert.equal(pureJson.results[0].syariah, 1);
+
+  const resSearch = await handleRequest(
+    new Request("https://example.com/api/klse/search?q=MAYB"),
+    env
+  );
+  assert.equal(resSearch.status, 200);
+  const searchJson = await resSearch.json();
+  assert.ok(searchJson.results.some((r) => r.stockCode === "1155" && r.source === "D1"));
+
+  const resMicro = await handleRequest(
+    new Request("https://example.com/api/klse/micro/5102?d1=1"),
+    env
+  );
+  assert.equal(resMicro.status, 200);
+  const microJson = await resMicro.json();
+  assert.equal(microJson.l2Source, "cloudflare_d1_l2");
+  assert.equal(microJson.smartMoney.isPureBuy, true);
+  assert.equal(microJson.universeMeta.stockName, "GCB");
+});
+
+test("D1 gzip klse_history_20y (1d + 1w) and klse_history_30m decompress and run Worker backtests", async () => {
+  const env = { DB: makeFullUniverseD1() };
+
+  const d1Res = await handleRequest(
+    new Request("https://example.com/api/ticker/5102?tf=1d&countback=240&live=0"),
+    env
+  );
+  assert.equal(d1Res.status, 200);
+  const d1Json = await d1Res.json();
+  assert.equal(d1Json.storageSource, "cloudflare_d1_20y");
+  assert.equal(d1Json.bars.length, 240);
+  assert.ok(typeof d1Json.bars[239].rsi14 === "number");
+  assert.equal(d1Json.meta.stockName, "GCB");
+
+  const w1Res = await handleRequest(
+    new Request("https://example.com/api/ticker/5102?tf=1w&countback=100&live=0"),
+    env
+  );
+  assert.equal(w1Res.status, 200);
+  const w1Json = await w1Res.json();
+  assert.equal(w1Json.storageSource, "cloudflare_d1_20y");
+  assert.ok(w1Json.bars.length >= 40 && w1Json.bars.length <= 60);
+
+  const m30Res = await handleRequest(
+    new Request("https://example.com/api/ticker/5102?tf=30m&countback=160&live=0"),
+    env
+  );
+  assert.equal(m30Res.status, 200);
+  const m30Json = await m30Res.json();
+  assert.equal(m30Json.storageSource, "cloudflare_d1_30m");
+  assert.equal(m30Json.bars.length, 160);
+  assert.ok(m30Json.bars[0].time.includes(":"));
+
+  const btRes = await handleRequest(
+    new Request("https://example.com/api/backtest", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        symbol: "5102",
+        tf: "30m",
+        countback: 160,
+        strategy: "rsi_reversion",
+        initialCapital: 10000,
+        live: false,
+      }),
+    }),
+    env
+  );
+  assert.equal(btRes.status, 200);
+  const btJson = await btRes.json();
+  assert.equal(btJson.storageSource, "cloudflare_d1_30m");
+  assert.equal(btJson.params.barsEvaluated, 160);
+});
+
