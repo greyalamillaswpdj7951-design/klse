@@ -1,0 +1,11 @@
+name = "stock-pulse-dashboard"
+main = "src/index.js"
+compatibility_date = "2026-10-01"
+
+[vars]
+DATA_BASE_URL = ""
+
+[[d1_databases]]
+binding = "DB"
+database_name = "stock-pulse-db"
+database_id = "f4114ee3-0b1a-495d-baab-f9adb8f30d99"
