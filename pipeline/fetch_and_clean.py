@@ -372,6 +372,86 @@ def _is_klse_code(symbol: str) -> bool:
     return bool(re.match(r"^\d{4}[A-Z0-9]{0,4}$", symbol)) or symbol == "FBMKLCI"
 
 
+def _fetch_tradewizard_smart_money(symbol: str, ref_price: float = 0.0) -> Optional[Dict[str, Any]]:
+    """Fetch TradeWizard L2 institutional block flow (buyXL/buyXXL vs sellXL/sellXXL)."""
+    import json
+    from urllib.parse import quote
+
+    headers = {
+        "Origin": "https://www.thetradewizard.com",
+        "Referer": "https://www.thetradewizard.com/",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0 Safari/537.36",
+    }
+    url = (
+        "https://s1.thetradewizard.com/v1/ticker.trades.agg?input="
+        + quote(json.dumps({"ticker": symbol}))
+    )
+    try:
+        resp = requests.get(url, headers=headers, timeout=6.0)
+        if not resp.ok:
+            return None
+        rows = (resp.json().get("result") or {}).get("data") or []
+        if not rows:
+            return None
+
+        smart_buy_shares = 0.0
+        smart_sell_shares = 0.0
+        smart_buy_rm = 0.0
+        smart_sell_rm = 0.0
+        total_buy_vol = 0.0
+        total_vol = 0.0
+
+        def _sf(v: Any) -> float:
+            try:
+                f = float(v)
+                return f if math.isfinite(f) else 0.0
+            except (TypeError, ValueError):
+                return 0.0
+
+        for x in rows:
+            px = _sf(x.get("price"))
+            if px <= 0:
+                continue
+            b_xl = _sf(x.get("buyXL")) + _sf(x.get("buyXXL"))
+            s_xl = _sf(x.get("sellXL")) + _sf(x.get("sellXXL"))
+            b_tot = _sf(x.get("buyCumulativeVol")) if x.get("buyCumulativeVol") is not None else _sf(x.get("buy"))
+            c_tot = _sf(x.get("cumulativeVol")) if x.get("cumulativeVol") is not None else (b_tot + _sf(x.get("sell")))
+            smart_buy_shares += b_xl
+            smart_sell_shares += s_xl
+            smart_buy_rm += b_xl * px
+            smart_sell_rm += s_xl * px
+            total_buy_vol += b_tot
+            total_vol += c_tot
+
+        smart_net_rm = smart_buy_rm - smart_sell_rm
+        active_buy_ratio = round((total_buy_vol / total_vol) * 100.0, 1) if total_vol > 0 else 50.0
+        total_smart = smart_buy_shares + smart_sell_shares
+        churn = min(smart_buy_shares, smart_sell_shares) / total_smart if total_smart > 0 else 0.0
+        px_ref = ref_price if ref_price > 0 else float(rows[0].get("price") or 0)
+
+        if smart_net_rm < -200000:
+            status = f"🚨 惡性出貨 (淨砸 RM {abs(smart_net_rm) / 10000:.1f}萬)"
+        elif smart_buy_shares == 0 and smart_sell_shares == 0:
+            status = "💤 零主力 (純散戶自嗨)"
+        elif smart_buy_shares > 0 and smart_sell_shares == 0:
+            status = f"💎 零大拋單淨搶籌 (+RM {smart_net_rm / 10000:.1f}萬)"
+        elif churn >= 0.40 and abs(smart_net_rm) < total_smart * px_ref * 0.15:
+            status = f"⚠️ 左手倒右手嫌疑 (對倒率 {churn * 100:.0f}%)"
+        elif smart_net_rm > 0:
+            status = f"✅ 主力真金流入 (+RM {smart_net_rm / 10000:.1f}萬)"
+        else:
+            status = f"🔻 主力微弱流出 (-RM {abs(smart_net_rm) / 10000:.1f}萬)"
+
+        return {
+            "smartNetRm": round(smart_net_rm),
+            "activeBuyRatio": active_buy_ratio,
+            "churn": round(churn, 3),
+            "smartMoneyStatus": status,
+        }
+    except Exception:
+        return None
+
+
 def fetch_ticker_dataset(
     symbol: str,
     lookback_days: int = 420,
@@ -436,6 +516,12 @@ def fetch_ticker_dataset(
     trend = "UPTREND" if (sma20 and sma50 and close_now > sma20 > sma50) else (
         "DOWNTREND" if (sma20 and sma50 and close_now < sma20 < sma50) else "CONSOLIDATION"
     )
+    sm = (
+        _fetch_tradewizard_smart_money(sym, close_now)
+        if (allow_network and _is_klse_code(sym) and sym != "FBMKLCI")
+        else None
+    )
+
     summary = {
         "symbol": sym,
         "stockName": meta["stockName"],
@@ -462,6 +548,10 @@ def fetch_ticker_dataset(
         "vol20dAnn": latest.get("vol20dAnn"),
         "trend": trend,
         "barCount": len(bars),
+        "smartNetRm": sm["smartNetRm"] if sm else None,
+        "activeBuyRatio": sm["activeBuyRatio"] if sm else None,
+        "churn": sm["churn"] if sm else None,
+        "smartMoneyStatus": sm["smartMoneyStatus"] if sm else None,
     }
 
     return TickerDataset(

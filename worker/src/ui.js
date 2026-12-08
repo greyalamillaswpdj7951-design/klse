@@ -491,6 +491,82 @@ export function renderDashboardHtml() {
     .btn-primary:hover { filter: brightness(1.08); }
     .btn-primary:disabled { opacity: 0.6; cursor: wait; }
 
+    .tw-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+    }
+    .tw-tab {
+      background: var(--surface-elev);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      border-radius: 6px;
+      padding: 5px 12px;
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      cursor: pointer;
+    }
+    .tw-tab:hover { color: var(--text); border-color: var(--border-strong); }
+    .tw-tab.active {
+      background: var(--amber-bg);
+      color: var(--amber);
+      border-color: var(--amber);
+      font-weight: 600;
+    }
+    .tw-pane { display: none; }
+    .tw-pane.active { display: block; }
+    .tw-split {
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(280px, 1fr);
+      gap: 14px;
+      margin-top: 12px;
+    }
+    @media (max-width: 960px) {
+      .tw-split { grid-template-columns: 1fr; }
+    }
+    .swot-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 10px;
+    }
+    @media (max-width: 720px) {
+      .swot-grid { grid-template-columns: 1fr; }
+    }
+    .swot-box {
+      background: var(--surface-elev);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 0.8rem;
+    }
+    .swot-box h4 {
+      margin: 0 0 6px;
+      font-size: 0.78rem;
+      font-family: var(--mono);
+      text-transform: uppercase;
+    }
+    .swot-box ul {
+      margin: 0;
+      padding-left: 16px;
+      color: #c9d1d9;
+    }
+    .swot-box li { margin-bottom: 3px; }
+    .mini-badge {
+      display: inline-block;
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-family: var(--mono);
+      font-size: 0.7rem;
+      font-weight: 600;
+    }
+    .mini-badge.up { background: var(--up-bg); color: var(--up); }
+    .mini-badge.down { background: var(--down-bg); color: var(--down); }
+    .mini-badge.warn { background: var(--amber-bg); color: var(--amber); }
+
     .table-wrap {
       margin-top: 14px;
       max-height: 240px;
@@ -593,6 +669,94 @@ export function renderDashboardHtml() {
         <p class="brief-summary" id="briefSummary"></p>
         <div class="brief-list" id="briefList"></div>
       </aside>
+    </section>
+
+    <section class="panel" id="twPanel" aria-label="TradeWizard 微观主力与基本面透视" style="margin-bottom:20px">
+      <div class="panel-head">
+        <h2 class="panel-title">TradeWizard L2 主力防伪 &amp; 基本面透视（免 Token 直连）</h2>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+          <span class="tag" id="twVerdictBadge">主力状态: 加载中...</span>
+          <span class="status-note" id="twMetaNote">--</span>
+        </div>
+      </div>
+
+      <div class="tw-tabs" id="twTabs">
+        <button type="button" class="tw-tab active" data-tab="tabL2">L2 主力与分价筹码</button>
+        <button type="button" class="tw-tab" data-tab="tabFin">近 8 季财报 (IS)</button>
+        <button type="button" class="tw-tab" data-tab="tabQual">AI SWOT &amp; 护城河</button>
+        <button type="button" class="tw-tab" data-tab="tabActions">官方企业行动</button>
+      </div>
+
+      <div id="tabL2" class="tw-pane active">
+        <div class="kpi-row" id="twL2Kpis" style="grid-template-columns:repeat(5, minmax(0, 1fr));margin-top:0"></div>
+        <div class="tw-split">
+          <div>
+            <div class="status-note" style="margin-bottom:6px">分价成交量 &amp; XL/XXL 机构大单分布</div>
+            <div class="table-wrap" style="margin-top:0;max-height:245px">
+              <table>
+                <thead>
+                  <tr>
+                    <th>价位 (RM)</th>
+                    <th>主动买量</th>
+                    <th>主动卖量</th>
+                    <th>买XL+XXL</th>
+                    <th>卖XL+XXL</th>
+                    <th>净大单股数</th>
+                  </tr>
+                </thead>
+                <tbody id="twAggBody"></tbody>
+              </table>
+            </div>
+          </div>
+          <div>
+            <div class="panel-head" style="margin-bottom:6px">
+              <span class="status-note">真实内外盘主动买盘流 (buy_sell_volume)</span>
+              <span class="status-note" id="bsvCountNote">--</span>
+            </div>
+            <canvas id="bsvCanvas" height="232"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <div id="tabFin" class="tw-pane">
+        <div class="table-wrap" style="margin-top:0;max-height:280px">
+          <table>
+            <thead>
+              <tr>
+                <th>期末日期</th>
+                <th>季度</th>
+                <th>营收 (RM M)</th>
+                <th>营业/税前利 (RM M)</th>
+                <th>净利 (RM M)</th>
+                <th>EPS</th>
+                <th>DPS</th>
+                <th>亮点</th>
+              </tr>
+            </thead>
+            <tbody id="twFinBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div id="tabQual" class="tw-pane">
+        <div id="twQualWrap" style="font-size:0.84rem;color:#c9d1d9">加载中...</div>
+      </div>
+
+      <div id="tabActions" class="tw-pane">
+        <div class="table-wrap" style="margin-top:0;max-height:260px">
+          <table>
+            <thead>
+              <tr>
+                <th>公告日</th>
+                <th>除权日 (Ex-Date)</th>
+                <th>事件标题</th>
+                <th>派息 / 比率</th>
+              </tr>
+            </thead>
+            <tbody id="twActionsBody"></tbody>
+          </table>
+        </div>
+      </div>
     </section>
 
     <section class="panel" aria-label="策略回测实验室">
@@ -749,6 +913,7 @@ export function renderDashboardHtml() {
       selectedTf: "1d",
       customSymbols: {},
       tickerCache: {},
+      microCache: {},
     };
 
     function fmtNum(v, digits = 2) {
@@ -1066,7 +1231,242 @@ export function renderDashboardHtml() {
         \`\${sym}\${shortName} · \${tfLabel} 近\${barCount}根与布林带 (\${data.summary?.source || data.storageSource})\`;
       drawPriceChart(data);
       renderIndicatorKpis(data.summary);
+      loadTradeWizardMicro(sym, data.summary?.close || 0);
       await executeBacktest(false);
+    }
+
+    function fmtShares(v) {
+      if (typeof v !== "number" || !Number.isFinite(v)) return "--";
+      if (Math.abs(v) >= 1e6) return (v / 1e6).toFixed(2) + "M";
+      if (Math.abs(v) >= 1e3) return (v / 1e3).toFixed(1) + "K";
+      return String(Math.round(v));
+    }
+
+    function fmtRmM(v) {
+      if (typeof v !== "number" || !Number.isFinite(v)) return "--";
+      return (v / 1000).toFixed(1);
+    }
+
+    function drawBsvChart(stream) {
+      const canvas = document.getElementById("bsvCanvas");
+      if (!canvas) return;
+      const { ctx, w, h } = setupCanvas(canvas, 232);
+      const list = (stream || []).slice(-45);
+      document.getElementById("bsvCountNote").textContent = list.length ? list.length + " 交易日" : "暂无流数据";
+      if (!list.length) {
+        ctx.fillStyle = "#8b949e";
+        ctx.font = "12px JetBrains Mono, monospace";
+        ctx.fillText("暂无 buy_sell_volume 历史序列（权证或指数无此流）", 16, h / 2);
+        return;
+      }
+
+      const pad = { top: 14, right: 44, bottom: 24, left: 10 };
+      const cw = w - pad.left - pad.right;
+      const ch = h - pad.top - pad.bottom;
+      const midY = pad.top + ch / 2;
+
+      ctx.strokeStyle = "rgba(255,255,255,0.08)";
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(pad.left, midY);
+      ctx.lineTo(w - pad.right, midY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.fillStyle = "#8b949e";
+      ctx.font = "10px JetBrains Mono, monospace";
+      ctx.fillText("100%", w - pad.right + 4, pad.top + 8);
+      ctx.fillText("50%", w - pad.right + 4, midY + 4);
+      ctx.fillText("0%", w - pad.right + 4, h - pad.bottom);
+
+      const barW = Math.max(2, cw / list.length - 2);
+      for (let i = 0; i < list.length; i++) {
+        const pt = list[i];
+        const x = pad.left + (i / list.length) * cw;
+        const pct = Math.max(0, Math.min(100, Number(pt.buyPct ?? 50)));
+        const barH = (pct / 100) * ch;
+        const y = pad.top + (ch - barH);
+        ctx.fillStyle = pct >= 52 ? "rgba(38,166,154,0.85)" : pct <= 48 ? "rgba(239,83,80,0.85)" : "rgba(240,185,11,0.75)";
+        ctx.fillRect(x, y, barW, barH);
+      }
+
+      ctx.fillStyle = "#8b949e";
+      const firstLbl = list[0].date;
+      const lastLbl = list[list.length - 1].date;
+      ctx.fillText(firstLbl, pad.left, h - 6);
+      ctx.fillText(lastLbl, Math.max(pad.left + 70, w - pad.right - lastLbl.length * 6.5), h - 6);
+    }
+
+    function renderTradeWizardPanel(bundle) {
+      const sm = bundle?.smartMoney;
+      const badge = document.getElementById("twVerdictBadge");
+      const metaNote = document.getElementById("twMetaNote");
+      if (!sm || !sm.hasL2) {
+        badge.textContent = "主力状态: " + (sm?.status || "暂无L2数据");
+        badge.className = "tag";
+      } else {
+        badge.textContent = sm.status;
+        badge.className =
+          "tag " +
+          (sm.isDumpTrap
+            ? "regime-RISK_OFF"
+            : sm.isPureBuy || sm.smartNetRm > 0
+            ? "regime-RISK_ON"
+            : "regime-NEUTRAL");
+      }
+      metaNote.textContent =
+        "财报 " + (bundle?.quarterlyIncome?.length || 0) + " 季 · 企业行动 " + (bundle?.corporateActions?.length || 0) + " 条";
+
+      const l2Kpis = [
+        ["L2 机构净流", sm?.hasL2 ? "RM " + fmtNum((sm.smartNetRm || 0) / 10000, 1) + "万" : "--", (sm?.smartNetRm || 0) >= 0 ? "up" : "down"],
+        ["主动买盘占比", sm?.hasL2 ? fmtNum(sm.activeBuyRatio, 1) + "%" : "--", (sm?.activeBuyRatio || 50) >= 50 ? "up" : "down"],
+        ["XL/XXL 买单笔", sm?.hasL2 ? String(sm.buyCountXl) : "--", "up"],
+        ["XL/XXL 卖单笔", sm?.hasL2 ? String(sm.sellCountXl) : "--", "down"],
+        ["主力对倒率 Churn", sm?.hasL2 ? fmtNum((sm.churn || 0) * 100, 1) + "%" : "--", (sm?.churn || 0) >= 0.4 ? "down" : ""],
+      ];
+      document.getElementById("twL2Kpis").innerHTML = l2Kpis
+        .map(([k, v, cls]) => \`
+          <div class="kpi">
+            <div class="kpi-label">\${k}</div>
+            <div class="kpi-val \${cls}">\${v}</div>
+          </div>
+        \`)
+        .join("");
+
+      const aggBody = document.getElementById("twAggBody");
+      const rows = sm?.rows || [];
+      if (!rows.length) {
+        aggBody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#8b949e">暂无分价大单明细（权证/休市无聚合记录）</td></tr>';
+      } else {
+        aggBody.innerHTML = rows
+          .slice(0, 18)
+          .map((r) => \`
+            <tr>
+              <td>\${fmtPrice(r.price)}</td>
+              <td class="up">\${fmtShares(r.buyVol)}</td>
+              <td class="down">\${fmtShares(r.sellVol)}</td>
+              <td>\${fmtShares(r.buyXL + r.buyXXL)}</td>
+              <td>\${fmtShares(r.sellXL + r.sellXXL)}</td>
+              <td class="\${r.netSmartShares >= 0 ? "up" : "down"}">\${r.netSmartShares >= 0 ? "+" : ""}\${fmtShares(r.netSmartShares)}</td>
+            </tr>
+          \`)
+          .join("");
+      }
+
+      drawBsvChart(bundle?.buySellStream || []);
+
+      // Tab 2: Quarterly Income Statement
+      const finBody = document.getElementById("twFinBody");
+      const qList = bundle?.quarterlyIncome || [];
+      if (!qList.length) {
+        finBody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:#8b949e">暂无季度损益表数据</td></tr>';
+      } else {
+        finBody.innerHTML = qList
+          .map((q) => {
+            const rev =
+              typeof q.total_sales === "number"
+                ? q.total_sales
+                : (q.net_interest_income || 0) + (q.non_interest_income_bank || 0);
+            const op =
+              typeof q.operating_income === "number" ? q.operating_income : q.net_income_before_taxes;
+            const flags = [];
+            if (q.is_sales_top_quarter) flags.push('<span class="mini-badge up">营收新高</span>');
+            if (q.is_net_income_top_quarter) flags.push('<span class="mini-badge up">净利新高</span>');
+            if (q.is_preliminary) flags.push('<span class="mini-badge warn">初报</span>');
+            return \`
+              <tr>
+                <td>\${q.period_end || "--"}</td>
+                <td>Q\${q.fye_qtr || "-"}</td>
+                <td>\${fmtRmM(rev)}</td>
+                <td>\${fmtRmM(op)}</td>
+                <td class="\${(q.net_income || 0) >= 0 ? "up" : "down"}">\${fmtRmM(q.net_income)}</td>
+                <td>\${typeof q.diluted_eps === "number" ? q.diluted_eps.toFixed(4) : "--"}</td>
+                <td>\${typeof q.dps === "number" ? q.dps.toFixed(4) : "--"}</td>
+                <td>\${flags.join(" ") || "--"}</td>
+              </tr>
+            \`;
+          })
+          .join("");
+      }
+
+      // Tab 3: AI Qualitative SWOT
+      const qualWrap = document.getElementById("twQualWrap");
+      const q = bundle?.aiQualitative;
+      if (!q) {
+        qualWrap.innerHTML = '<div style="color:#8b949e;padding:12px 0">暂无 AI 定性基本面分析（权证/新股或暂无覆盖）</div>';
+      } else {
+        const listItems = (arr) =>
+          (arr || [])
+            .slice(0, 5)
+            .map((x) => \`<li>\${String(x)}</li>\`)
+            .join("") || "<li>--</li>";
+        const ind = (q.industry || []).join(" · ");
+        const ctry = (q.country || []).slice(0, 6).join(", ");
+        const fx = (q.forex_sensitivity_analysis || []).slice(0, 3);
+        qualWrap.innerHTML = \`
+          <div style="margin-bottom:8px;color:var(--muted);font-family:var(--mono);font-size:0.75rem">行业: \${ind || "--"} | 业务市场: \${ctry || "--"}</div>
+          <p style="margin:0 0 8px">\${q.description || ""}</p>
+          <div style="background:var(--surface-elev);border-left:3px solid var(--amber);padding:8px 12px;border-radius:6px;margin-bottom:10px">
+            <strong style="color:var(--amber);font-size:0.76rem">护城河 / USP：</strong>\${q.unique_selling_point || "--"}
+          </div>
+          <div class="swot-grid">
+            <div class="swot-box"><h4 style="color:var(--up)">优势 (Strength)</h4><ul>\${listItems(q.strength)}</ul></div>
+            <div class="swot-box"><h4 style="color:var(--down)">劣势 (Weakness)</h4><ul>\${listItems(q.weakness)}</ul></div>
+            <div class="swot-box"><h4 style="color:var(--blue)">机会 (Opportunity)</h4><ul>\${listItems(q.opportunity)}</ul></div>
+            <div class="swot-box"><h4 style="color:var(--amber)">威胁 (Threat)</h4><ul>\${listItems(q.threat)}</ul></div>
+          </div>
+          \${fx.length ? '<div style="margin-top:10px;font-size:0.78rem;color:var(--muted)"><strong>汇率敏感度：</strong>' + fx.join(" | ") + "</div>" : ""}
+        \`;
+      }
+
+      // Tab 4: Corporate Actions
+      const caBody = document.getElementById("twActionsBody");
+      const caList = bundle?.corporateActions || [];
+      if (!caList.length) {
+        caBody.innerHTML = '<tr><td colspan="4" style="text-align:center;color:#8b949e">近期无官方企业行动记录</td></tr>';
+      } else {
+        caBody.innerHTML = caList
+          .slice(0, 20)
+          .map((c) => {
+            const title = c.announcementTitle || "--";
+            const isDanger = /consolidation|rights/i.test(title);
+            const val =
+              c.entitlementInCurrency != null
+                ? "RM " + Number(c.entitlementInCurrency).toFixed(4)
+                : c.entitlementInPercentage != null
+                ? c.entitlementInPercentage + "%"
+                : c.ratioOldTerm && c.ratioNewTerm
+                ? c.ratioOldTerm + ":" + c.ratioNewTerm
+                : "--";
+            return \`
+              <tr>
+                <td>\${c.announcementDate || "--"}</td>
+                <td>\${c.exDate || "--"}</td>
+                <td style="text-align:left">\${isDanger ? '<span class="mini-badge down" style="margin-right:6px">注意合股/配股</span>' : ""}\${title}</td>
+                <td>\${val}</td>
+              </tr>
+            \`;
+          })
+          .join("");
+      }
+    }
+
+    async function loadTradeWizardMicro(symbol, priceHint = 0) {
+      const sym = String(symbol || "").trim().toUpperCase();
+      document.getElementById("twVerdictBadge").textContent = "主力状态: 加载中...";
+      try {
+        if (!state.microCache[sym]) {
+          const res = await fetch(
+            "/api/klse/micro/" + encodeURIComponent(sym) + "?price=" + encodeURIComponent(priceHint || 0)
+          );
+          if (res.ok) {
+            state.microCache[sym] = await res.json();
+          }
+        }
+        if (state.selectedSymbol === sym && state.microCache[sym]) {
+          renderTradeWizardPanel(state.microCache[sym]);
+        }
+      } catch (_) {}
     }
 
     function toggleStrategyInputs() {
@@ -1270,6 +1670,18 @@ export function renderDashboardHtml() {
     async function init() {
       renderTfStrip();
       setupSearchAndScreener();
+      document.querySelectorAll("#twTabs .tw-tab").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll("#twTabs .tw-tab").forEach((b) => b.classList.remove("active"));
+          document.querySelectorAll("#twPanel .tw-pane").forEach((p) => p.classList.remove("active"));
+          btn.classList.add("active");
+          const pane = document.getElementById(btn.dataset.tab);
+          if (pane) pane.classList.add("active");
+          if (btn.dataset.tab === "tabL2" && state.microCache[state.selectedSymbol]) {
+            drawBsvChart(state.microCache[state.selectedSymbol].buySellStream || []);
+          }
+        });
+      });
       const res = await fetch("/api/latest");
       const data = await res.json();
       state.latest = data;
@@ -1296,6 +1708,8 @@ export function renderDashboardHtml() {
     window.addEventListener("resize", () => {
       const td = state.tickerCache[state.selectedSymbol + ":" + state.selectedTf];
       if (td) drawPriceChart(td);
+      const md = state.microCache[state.selectedSymbol];
+      if (md) drawBsvChart(md.buySellStream || []);
     });
 
     toggleStrategyInputs();

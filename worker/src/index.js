@@ -11,6 +11,11 @@ import {
   TF_CONFIG,
 } from "./klse_udf.js";
 import { SEED_LATEST, SEED_TICKERS } from "./seed_data.js";
+import {
+  fetchCorporateActions,
+  fetchSmartMoneyAgg,
+  fetchStockFundamentalBundle,
+} from "./tradewizard.js";
 import { renderDashboardHtml } from "./ui.js";
 
 function jsonResponse(payload, status = 200) {
@@ -338,6 +343,36 @@ export async function handleRequest(request, env = {}) {
     } catch (err) {
       return jsonResponse({ error: err.message || "UDF fetch failed" }, 400);
     }
+  }
+
+  if (request.method === "GET" && path.startsWith("/api/klse/micro/")) {
+    const symbol = decodeURIComponent(path.slice("/api/klse/micro/".length)).trim().toUpperCase();
+    if (!SYMBOL_RE.test(symbol)) {
+      return jsonResponse({ error: `Invalid symbol: ${symbol}` }, 400);
+    }
+    const priceHint = Number(url.searchParams.get("price") || 0);
+    const bundle = await fetchStockFundamentalBundle(symbol, Number.isFinite(priceHint) ? priceHint : 0);
+    return jsonResponse(bundle);
+  }
+
+  if (request.method === "GET" && path.startsWith("/api/klse/smart-money/")) {
+    const symbol = decodeURIComponent(path.slice("/api/klse/smart-money/".length)).trim().toUpperCase();
+    if (!SYMBOL_RE.test(symbol)) {
+      return jsonResponse({ error: `Invalid symbol: ${symbol}` }, 400);
+    }
+    const priceHint = Number(url.searchParams.get("price") || 0);
+    const agg = await fetchSmartMoneyAgg(symbol, Number.isFinite(priceHint) ? priceHint : 0);
+    if (!agg) return jsonResponse({ error: `Smart money unavailable: ${symbol}` }, 502);
+    return jsonResponse(agg);
+  }
+
+  if (request.method === "GET" && path.startsWith("/api/klse/actions/")) {
+    const symbol = decodeURIComponent(path.slice("/api/klse/actions/".length)).trim().toUpperCase();
+    if (!SYMBOL_RE.test(symbol)) {
+      return jsonResponse({ error: `Invalid symbol: ${symbol}` }, 400);
+    }
+    const actions = await fetchCorporateActions(symbol);
+    return jsonResponse({ symbol, actions });
   }
 
   if (request.method === "GET" && path.startsWith("/api/ticker/")) {

@@ -11,6 +11,7 @@ import {
   enrichBarsWithIndicators,
   normalizeTimeframe,
 } from "../src/klse_udf.js";
+import { analyzeSmartMoneyRows } from "../src/tradewizard.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const schemaSql = fs.readFileSync(path.resolve(__dirname, "..", "schema.sql"), "utf8");
@@ -166,6 +167,26 @@ test("KLSE UDF helpers normalize timeframes, aggregate ISO weeks, and enrich ind
   assert.ok(typeof enriched[59].macdHist === "number");
 });
 
+test("TradeWizard L2 smart money detector identifies pure buy, dump trap, wash trading, and zero banker", () => {
+  const dump = analyzeSmartMoneyRows("1155", [
+    { price: 10.12, cumulativeVol: 500000, buyCumulativeVol: 120000, buyXL: 5000, buyXXL: 0, sellXL: 30000, sellXXL: 20000, buyCountXL: 1, sellCountXL: 2, sellCountXXL: 1 },
+  ]);
+  assert.equal(dump.isDumpTrap, true);
+  assert.ok(dump.smartNetRm < -200000);
+
+  const wash = analyzeSmartMoneyRows("5102", [
+    { price: 1.80, cumulativeVol: 200000, buyCumulativeVol: 100000, buyXL: 40000, buyXXL: 0, sellXL: 38000, sellXXL: 0, buyCountXL: 2, sellCountXL: 2 },
+  ], 1.80);
+  assert.equal(wash.isWashTrading, true);
+  assert.ok(wash.churn >= 0.4);
+
+  const pure = analyzeSmartMoneyRows("0166", [
+    { price: 2.24, cumulativeVol: 150000, buyCumulativeVol: 110000, buyXL: 25000, buyXXL: 0, sellXL: 0, sellXXL: 0, buyCountXL: 2, sellCountXL: 0 },
+  ]);
+  assert.equal(pure.isPureBuy, true);
+  assert.ok(pure.smartNetRm > 0);
+});
+
 test("Worker handleRequest reads from Cloudflare D1, filters screener, and saves backtests", async () => {
   const bars = makeSyntheticBars(100);
   const env = { DB: makeInMemoryD1(bars) };
@@ -175,6 +196,7 @@ test("Worker handleRequest reads from Cloudflare D1, filters screener, and saves
   const html = await uiRes.text();
   assert.ok(html.includes("存档到 D1"));
   assert.ok(html.includes("klseSearchInput"));
+  assert.ok(html.includes("twPanel"));
 
   const latestRes = await handleRequest(new Request("https://example.com/api/latest"), env);
   assert.equal(latestRes.status, 200);

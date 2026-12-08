@@ -76,13 +76,15 @@ async def _run_antigravity_analysis(
 ) -> Dict[str, Any]:
     compact_payload = json.dumps(summaries, ensure_ascii=False)
     prompt = (
-        "以下是刚完成清洗（MYT 时区对齐、成交量为股数 Shares）并计算好技术指标的马来西亚交易所（KLSE / Bursa Malaysia）关注列表最新截面数据（JSON）：\n"
+        "以下是刚完成清洗（MYT 时区对齐、成交量为股数 Shares）并融合 TradeWizard L2 机构特大单筹码数据的"
+        "马来西亚交易所（KLSE / Bursa Malaysia）关注列表最新截面数据（JSON）：\n"
         f"{compact_payload}\n\n"
-        "请作为严谨的马股量化投研分析师，结合涨跌幅、20日动量、SMA20/SMA50 排列、RSI14、MACD 柱状图、ATR14 与量比，"
+        "请作为严谨的马股量化投研分析师，结合涨跌幅、20日动量、SMA20/SMA50 排列、RSI14、MACD 柱状图、ATR14、量比，"
+        "以及 TradeWizard L2 主力判别（`smartMoneyStatus`、`smartNetRm`、`activeBuyRatio` 主动买盘占比、`churn` 对倒率），"
         "生成结构化中文市场简报。要求：\n"
-        "1. 客观依据给出的指标数据，不编造未提供的新闻或价格；\n"
+        "1. 客观依据给出的指标与 L2 主力数据，不编造未提供的新闻或价格；\n"
         "2. 货币单位为令吉（RM），提及个股时可附上简称（如 1155 MAYBANK），且避免重复列举同一只股票名称；\n"
-        "3. 每个标的给出明确多空偏向（BULLISH/NEUTRAL/BEARISH）、置信度(1-100)、关键价位（RM）、简短理由和风险提示；\n"
+        "3. 每个标的给出明确多空偏向（BULLISH/NEUTRAL/BEARISH）、置信度(1-100)、关键价位（RM）、简短理由（含主力动向）和风险提示；\n"
         "4. 输出严格匹配 MarketBrief JSON Schema。"
     )
 
