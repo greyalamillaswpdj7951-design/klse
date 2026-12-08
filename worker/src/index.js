@@ -1,4 +1,15 @@
 import { runBacktest, STRATEGIES } from "./backtest.js";
+import {
+  enrichBarsWithIndicators,
+  fetchUdfBars,
+  fetchUdfSymbolMeta,
+  mergeLocalWithLiveUdfDaily,
+  normalizeTimeframe,
+  searchUdfSymbols,
+  summarizeUdfBars,
+  SYMBOL_RE,
+  TF_CONFIG,
+} from "./klse_udf.js";
 import { SEED_LATEST, SEED_TICKERS } from "./seed_data.js";
 import { renderDashboardHtml } from "./ui.js";
 
@@ -14,8 +25,11 @@ function jsonResponse(payload, status = 200) {
   });
 }
 
+function isKlseCode(symbol) {
+  return /^\d{4}[A-Z0-9]{0,4}$/.test(symbol) || symbol === "FBMKLCI";
+}
+
 async function readLatest(env) {
-  // 1. Prefer Cloudflare D1 (Cardless Serverless SQLite)
   if (env && env.DB && typeof env.DB.prepare === "function") {
     const row = await env.DB.prepare(
       "SELECT payload_json FROM market_snapshots WHERE id = ?"
@@ -27,7 +41,6 @@ async function readLatest(env) {
     }
   }
 
-  // 2. Optional Cloudflare R2 binding
   if (env && env.STOCK_BUCKET && typeof env.STOCK_BUCKET.get === "function") {
     const obj = await env.STOCK_BUCKET.get("latest.json");
     if (obj) {
@@ -35,7 +48,6 @@ async function readLatest(env) {
     }
   }
 
-  // 3. Optional remote S3/R2 public URL
   if (env && env.DATA_BASE_URL) {
     const base = String(env.DATA_BASE_URL).replace(/\/+$/, "");
     const res = await fetch(`${base}/latest.json`, { cf: { cacheTtl: 120 } });
@@ -47,10 +59,9 @@ async function readLatest(env) {
   return { data: SEED_LATEST, storageSource: "bundled_seed" };
 }
 
-async function readTicker(symbol, env) {
+async function readStoredTicker(symbol, env) {
   const sym = symbol.toUpperCase();
 
-  // 1. Prefer Cloudflare D1
   if (env && env.DB && typeof env.DB.prepare === "function") {
     const row = await env.DB.prepare(
       "SELECT symbol, updated_at, summary_json, bars_json FROM ticker_series WHERE symbol = ?"
@@ -70,7 +81,6 @@ async function readTicker(symbol, env) {
     }
   }
 
-  // 2. Optional R2
   if (env && env.STOCK_BUCKET && typeof env.STOCK_BUCKET.get === "function") {
     const obj = await env.STOCK_BUCKET.get(`tickers/${sym}.json`);
     if (obj) {
@@ -78,7 +88,6 @@ async function readTicker(symbol, env) {
     }
   }
 
-  // 3. Optional remote URL
   if (env && env.DATA_BASE_URL) {
     const base = String(env.DATA_BASE_URL).replace(/\/+$/, "");
     const res = await fetch(`${base}/tickers/${sym}.json`, { cf: { cacheTtl: 120 } });
@@ -88,6 +97,75 @@ async function readTicker(symbol, env) {
   }
 
   return { data: SEED_TICKERS[sym] || null, storageSource: "bundled_seed" };
+}
+
+async function readTickerForTimeframe(symbolInput, tfInput = "1d", env = {}, countback = 500, mergeLive = true) {
+  const sym = String(symbolInput || "").trim().toUpperCase();
+  const tf = normalizeTimeframe(tfInput);
+
+  const stored = await readStoredTicker(sym, env);
+  if (tf === "1d" && stored.data && Array.isArray(stored.data.bars)) {
+    let bars = stored.data.bars;
+    let summary = stored.data.summary;
+    let liveMerged = false;
+
+    if (mergeLive && isKlseCode(sym) && summary?.source !== "d1_test") {
+      const merged = await mergeLocalWithLiveUdfDaily(bars, sym);
+      if (merged.liveMerged && merged.bars.length > 0) {
+        bars = merged.bars;
+        liveMerged = true;
+        summary = summarizeUdfBars(
+          sym,
+          bars,
+          {
+            stockName: summary?.stockName || sym,
+            companyName: summary?.companyName || sym,
+            subSector: summary?.exchange || "KLSE",
+          },
+          "1d",
+          `${summary?.source || "cloudflare_d1"}+live_udf`
+        );
+      }
+    }
+
+    return {
+      data: {
+        ...stored.data,
+        timeframe: "1d",
+        liveMerged,
+        summary,
+        bars,
+      },
+      storageSource: liveMerged ? `${stored.storageSource}+klse_udf` : stored.storageSource,
+    };
+  }
+
+  if (!SYMBOL_RE.test(sym)) {
+    return { data: null, storageSource: stored.storageSource };
+  }
+
+  // Live KLSE Screener UDF fallback for non-1d timeframes (1m..4h, 1w) or searched stocks/warrants
+  const [rawBars, meta] = await Promise.all([
+    fetchUdfBars(sym, tf, countback),
+    fetchUdfSymbolMeta(sym),
+  ]);
+  if (!rawBars || rawBars.length === 0) {
+    return { data: null, storageSource: "klse_udf" };
+  }
+
+  const bars = enrichBarsWithIndicators(rawBars, tf);
+  const summary = summarizeUdfBars(sym, bars, meta, tf, "klsescreener_udf");
+  return {
+    data: {
+      symbol: sym,
+      timeframe: tf,
+      updatedAt: new Date().toISOString(),
+      meta,
+      summary,
+      bars,
+    },
+    storageSource: "klse_udf",
+  };
 }
 
 async function screenTickers(url, env) {
@@ -103,14 +181,31 @@ async function screenTickers(url, env) {
       conditions.push("trend = ?");
       params.push(trend);
     }
-    const sql = `SELECT symbol, as_of_date, close, change_pct_1d, change_pct_20d, rsi14, macd_hist, trend
+    const sql = `SELECT symbol, as_of_date, close, change_pct_1d, change_pct_20d, rsi14, macd_hist, trend, summary_json
                  FROM ticker_series
                  WHERE ${conditions.join(" AND ")}
                  ORDER BY rsi14 ASC`;
     const res = await env.DB.prepare(sql).bind(...params).all();
+    const results = (res?.results || []).map((r) => {
+      let stockName = r.symbol;
+      try {
+        stockName = JSON.parse(r.summary_json || "{}")?.stockName || r.symbol;
+      } catch (_) {}
+      return {
+        symbol: r.symbol,
+        stockName,
+        as_of_date: r.as_of_date,
+        close: r.close,
+        change_pct_1d: r.change_pct_1d,
+        change_pct_20d: r.change_pct_20d,
+        rsi14: r.rsi14,
+        macd_hist: r.macd_hist,
+        trend: r.trend,
+      };
+    });
     return {
       storageSource: "cloudflare_d1",
-      results: res?.results || [],
+      results,
     };
   }
 
@@ -194,6 +289,7 @@ export async function handleRequest(request, env = {}) {
       updatedAt: data?.updatedAt || null,
       symbols: data?.symbols || [],
       strategies: STRATEGIES,
+      timeframes: TF_CONFIG,
     });
   }
 
@@ -203,11 +299,65 @@ export async function handleRequest(request, env = {}) {
     return jsonResponse({ ...data, storageSource });
   }
 
+  if (request.method === "GET" && path === "/api/klse/search") {
+    const q = url.searchParams.get("q") || url.searchParams.get("query") || "";
+    const items = await searchUdfSymbols(q);
+    return jsonResponse({ query: q, count: items.length, results: items });
+  }
+
+  if (request.method === "GET" && path === "/api/klse/symbol") {
+    const symbol = (url.searchParams.get("symbol") || "").trim().toUpperCase();
+    const meta = await fetchUdfSymbolMeta(symbol);
+    if (!meta) return jsonResponse({ error: `Symbol not found: ${symbol}` }, 404);
+    return jsonResponse({ symbol, meta });
+  }
+
+  if (request.method === "GET" && path === "/api/klse/history") {
+    const symbol = (url.searchParams.get("symbol") || "1155").trim().toUpperCase();
+    const tf = normalizeTimeframe(url.searchParams.get("tf") || url.searchParams.get("resolution") || "1d");
+    const countback = Math.min(2500, Math.max(60, Number(url.searchParams.get("countback") || 500)));
+    try {
+      const [rawBars, meta] = await Promise.all([
+        fetchUdfBars(symbol, tf, countback),
+        fetchUdfSymbolMeta(symbol),
+      ]);
+      if (!rawBars || rawBars.length === 0) {
+        return jsonResponse({ error: `No UDF history found for ${symbol} (${tf})` }, 404);
+      }
+      const bars = enrichBarsWithIndicators(rawBars, tf);
+      const summary = summarizeUdfBars(symbol, bars, meta, tf, "klsescreener_udf");
+      return jsonResponse({
+        symbol,
+        timeframe: tf,
+        label: TF_CONFIG[tf]?.label || tf,
+        storageSource: "klse_udf",
+        meta,
+        summary,
+        bars,
+      });
+    } catch (err) {
+      return jsonResponse({ error: err.message || "UDF fetch failed" }, 400);
+    }
+  }
+
   if (request.method === "GET" && path.startsWith("/api/ticker/")) {
     const symbol = decodeURIComponent(path.slice("/api/ticker/".length)).toUpperCase();
-    const { data, storageSource } = await readTicker(symbol, env);
-    if (!data) return jsonResponse({ error: `Unknown ticker: ${symbol}` }, 404);
-    return jsonResponse({ ...data, storageSource });
+    const tf = normalizeTimeframe(url.searchParams.get("tf") || "1d");
+    const countback = Math.min(2500, Math.max(60, Number(url.searchParams.get("countback") || 500)));
+    const mergeLive = url.searchParams.get("live") !== "0";
+    try {
+      const { data, storageSource } = await readTickerForTimeframe(
+        symbol,
+        tf,
+        env,
+        countback,
+        mergeLive
+      );
+      if (!data) return jsonResponse({ error: `Unknown ticker: ${symbol}` }, 404);
+      return jsonResponse({ ...data, storageSource });
+    } catch (err) {
+      return jsonResponse({ error: err.message || "Invalid ticker request" }, 400);
+    }
   }
 
   if (request.method === "GET" && path === "/api/screener") {
@@ -223,17 +373,26 @@ export async function handleRequest(request, env = {}) {
   if (request.method === "POST" && path === "/api/backtest") {
     try {
       const body = await request.json();
-      const symbol = String(body.symbol || "SPY").toUpperCase();
-      const { data, storageSource } = await readTicker(symbol, env);
+      const symbol = String(body.symbol || "1155").trim().toUpperCase();
+      const tf = normalizeTimeframe(body.tf || body.timeframe || "1d");
+      const countback = Math.min(2500, Math.max(120, Number(body.countback || 500)));
+      const { data, storageSource } = await readTickerForTimeframe(
+        symbol,
+        tf,
+        env,
+        countback,
+        body.live !== false
+      );
       if (!data || !Array.isArray(data.bars)) {
         return jsonResponse({ error: `Ticker data not found: ${symbol}` }, 404);
       }
-      const result = runBacktest(data.bars, body);
+      const barsPerYear = TF_CONFIG[tf]?.barsPerYear || 245;
+      const result = runBacktest(data.bars, { ...body, tf, barsPerYear });
       let savedAt = null;
       if (body.save === true) {
         savedAt = await saveBacktestRun(env, symbol, result);
       }
-      return jsonResponse({ symbol, storageSource, savedAt, ...result });
+      return jsonResponse({ symbol, timeframe: tf, storageSource, savedAt, ...result });
     } catch (err) {
       return jsonResponse({ error: err.message || "Invalid backtest request" }, 400);
     }

@@ -13,11 +13,23 @@ from dotenv import load_dotenv
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
 
+KLSE_DEFAULT_SYMBOLS = ["1155", "1295", "5347", "5183", "5296", "5102", "0166"]
+
+KLSE_NAMES = {
+    "1155": ("MAYBANK", "Malayan Banking Berhad"),
+    "1295": ("PBBANK", "Public Bank Berhad"),
+    "5347": ("TENAGA", "Tenaga Nasional Berhad"),
+    "5183": ("PCHEM", "Petronas Chemicals Group Berhad"),
+    "5296": ("MRDIY", "MR D.I.Y. Group (M) Berhad"),
+    "5102": ("GCB", "Guan Chong Berhad"),
+    "0166": ("INARI", "Inari Amertron Berhad"),
+    "FBMKLCI": ("KLCI", "FTSE Bursa Malaysia KLCI"),
+}
+
+
 @dataclass
 class PipelineConfig:
-    symbols: List[str] = field(
-        default_factory=lambda: ["SPY", "QQQ", "NVDA", "AAPL", "MSFT", "TSLA", "META"]
-    )
+    symbols: List[str] = field(default_factory=lambda: list(KLSE_DEFAULT_SYMBOLS))
     lookback_days: int = 420
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.5-flash-lite"
@@ -56,7 +68,7 @@ def load_config() -> PipelineConfig:
     if sibling_env.exists():
         load_dotenv(sibling_env, override=False)
 
-    raw_symbols = os.getenv("STOCK_SYMBOLS", "SPY,QQQ,NVDA,AAPL,MSFT,TSLA,META")
+    raw_symbols = os.getenv("STOCK_SYMBOLS", ",".join(KLSE_DEFAULT_SYMBOLS))
     symbols = [s.strip().upper() for s in raw_symbols.split(",") if s.strip()]
 
     return PipelineConfig(

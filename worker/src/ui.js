@@ -1,5 +1,5 @@
 /**
- * Editorial quantitative stock dashboard HTML served by Cloudflare Worker.
+ * Editorial quantitative KLSE & multi-timeframe stock/warrant dashboard HTML served by Cloudflare Worker.
  */
 
 export function renderDashboardHtml() {
@@ -8,13 +8,14 @@ export function renderDashboardHtml() {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Stock Pulse · 量化行情与回测终端</title>
-  <meta name="description" content="Cloudflare Worker + R2/S3 + GitHub Actions 30分钟自动更新美股指标、Antigravity AI简报与策略回测终端。" />
+  <title>KLSE Pulse · 马股与权证量化看板及多周期回测终端</title>
+  <meta name="description" content="Cloudflare Worker + D1 + GitHub Actions 30分钟自动更新马股指标、Antigravity AI简报、KLSE UDF 多周期与权证策略回测终端。" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <style>
     :root {
+      color-scheme: dark;
       --bg: #0c1015;
       --surface: #131922;
       --surface-elev: #19212c;
@@ -33,6 +34,10 @@ export function renderDashboardHtml() {
       --sans: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     }
     * { box-sizing: border-box; }
+    *::-webkit-scrollbar { width: 7px; height: 7px; }
+    *::-webkit-scrollbar-track { background: transparent; }
+    *::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.16); border-radius: 4px; }
+    *::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.28); }
     body {
       margin: 0;
       background: var(--bg);
@@ -52,28 +57,28 @@ export function renderDashboardHtml() {
       align-items: center;
       justify-content: space-between;
       gap: 16px;
-      padding-bottom: 18px;
+      padding-bottom: 16px;
       border-bottom: 1px solid var(--border);
-      margin-bottom: 20px;
+      margin-bottom: 16px;
     }
     .brand h1 {
       margin: 0;
-      font-size: 1.35rem;
+      font-size: 1.32rem;
       font-weight: 700;
       letter-spacing: -0.02em;
     }
     .brand p {
       margin: 3px 0 0;
       color: var(--muted);
-      font-size: 0.85rem;
+      font-size: 0.84rem;
     }
     .meta-strip {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 10px;
+      gap: 8px;
       font-family: var(--mono);
-      font-size: 0.78rem;
+      font-size: 0.76rem;
       color: var(--muted);
     }
     .tag {
@@ -81,23 +86,152 @@ export function renderDashboardHtml() {
       border-radius: 6px;
       background: var(--surface);
       border: 1px solid var(--border);
+      white-space: nowrap;
     }
     .tag.regime-RISK_ON { color: var(--up); background: var(--up-bg); border-color: transparent; }
     .tag.regime-RISK_OFF { color: var(--down); background: var(--down-bg); border-color: transparent; }
     .tag.regime-NEUTRAL { color: var(--amber); background: var(--amber-bg); border-color: transparent; }
 
+    .toolbar-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .search-wrap {
+      position: relative;
+      flex: 1 1 340px;
+      max-width: 520px;
+    }
+    .search-input {
+      width: 100%;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-family: var(--mono);
+      font-size: 0.82rem;
+      outline: none;
+    }
+    .search-input:focus { border-color: var(--amber); }
+    .search-dropdown {
+      position: absolute;
+      top: calc(100% + 4px);
+      left: 0;
+      right: 0;
+      z-index: 40;
+      background: var(--surface-elev);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      max-height: 280px;
+      overflow-y: auto;
+      display: none;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+    }
+    .search-dropdown.open { display: block; }
+    .search-opt {
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: none;
+      border-bottom: 1px solid var(--border);
+      color: var(--text);
+      padding: 8px 12px;
+      cursor: pointer;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      font-family: var(--mono);
+      font-size: 0.78rem;
+    }
+    .search-opt:last-child { border-bottom: none; }
+    .search-opt:hover { background: rgba(255, 255, 255, 0.05); }
+    .search-sub {
+      color: var(--muted);
+      font-size: 0.72rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .screener-inline {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--mono);
+      font-size: 0.76rem;
+    }
+    .screener-inline select, .screener-inline input {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-family: var(--mono);
+      font-size: 0.76rem;
+    }
+    .btn-ghost {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      padding: 6px 11px;
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn-ghost:hover { border-color: var(--amber); color: var(--amber); }
+
+    .screener-hits {
+      display: none;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 14px;
+      padding: 8px 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-family: var(--mono);
+      font-size: 0.75rem;
+      align-items: center;
+    }
+    .screener-hits.open { display: flex; }
+    .hit-pill {
+      background: var(--surface-elev);
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 3px 9px;
+      cursor: pointer;
+      font-family: var(--mono);
+      font-size: 0.74rem;
+    }
+    .hit-pill:hover { border-color: var(--amber); }
+
     .ticker-strip {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(168px, 1fr));
+      grid-template-columns: repeat(7, minmax(0, 1fr));
       gap: 10px;
-      margin-bottom: 20px;
+      margin-bottom: 18px;
+    }
+    @media (max-width: 1200px) {
+      .ticker-strip { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    }
+    @media (max-width: 720px) {
+      .ticker-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
     .ticker-card {
       text-align: left;
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 12px 14px;
+      padding: 11px 12px;
       color: var(--text);
       cursor: pointer;
       transition: border-color 0.15s ease, background 0.15s ease, transform 0.12s ease;
@@ -115,22 +249,33 @@ export function renderDashboardHtml() {
       display: flex;
       justify-content: space-between;
       align-items: baseline;
+      gap: 6px;
       font-family: var(--mono);
     }
-    .ticker-sym { font-weight: 700; font-size: 0.96rem; }
-    .ticker-chg { font-size: 0.82rem; font-weight: 600; }
+    .ticker-sym { font-weight: 700; font-size: 0.92rem; white-space: nowrap; }
+    .ticker-name {
+      font-family: var(--mono);
+      font-size: 0.71rem;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-top: 1px;
+    }
+    .ticker-chg { font-size: 0.78rem; font-weight: 600; white-space: nowrap; }
     .ticker-price {
       font-family: var(--mono);
-      font-size: 1.15rem;
+      font-size: 1.08rem;
       font-weight: 600;
-      margin: 4px 0 4px;
+      margin: 4px 0 3px;
       font-variant-numeric: tabular-nums;
     }
     .ticker-sub {
       display: flex;
       justify-content: space-between;
+      gap: 4px;
       font-family: var(--mono);
-      font-size: 0.74rem;
+      font-size: 0.7rem;
       color: var(--muted);
     }
     .up { color: var(--up); }
@@ -164,6 +309,29 @@ export function renderDashboardHtml() {
       font-weight: 600;
       margin: 0;
     }
+    .tf-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-bottom: 10px;
+    }
+    .tf-btn {
+      background: var(--surface-elev);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      border-radius: 5px;
+      padding: 3px 9px;
+      font-family: var(--mono);
+      font-size: 0.73rem;
+      cursor: pointer;
+    }
+    .tf-btn:hover { color: var(--text); border-color: var(--border-strong); }
+    .tf-btn.active {
+      background: var(--amber-bg);
+      color: var(--amber);
+      border-color: var(--amber);
+      font-weight: 600;
+    }
     .legend {
       display: flex;
       flex-wrap: wrap;
@@ -189,9 +357,21 @@ export function renderDashboardHtml() {
     }
     .kpi-row {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
+      grid-template-columns: repeat(6, minmax(0, 1fr));
       gap: 10px;
       margin-top: 12px;
+    }
+    @media (max-width: 1080px) {
+      .kpi-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    @media (max-width: 600px) {
+      .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .bt-kpis {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+    @media (max-width: 720px) {
+      .bt-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
     .kpi {
       background: var(--surface-elev);
@@ -206,10 +386,11 @@ export function renderDashboardHtml() {
     }
     .kpi-val {
       font-family: var(--mono);
-      font-size: 0.96rem;
+      font-size: 0.94rem;
       font-weight: 600;
       margin-top: 2px;
       font-variant-numeric: tabular-nums;
+      white-space: nowrap;
     }
 
     .brief-headline {
@@ -226,7 +407,7 @@ export function renderDashboardHtml() {
       display: flex;
       flex-direction: column;
       gap: 8px;
-      max-height: 335px;
+      max-height: 365px;
       overflow-y: auto;
       padding-right: 4px;
     }
@@ -255,7 +436,7 @@ export function renderDashboardHtml() {
 
     .backtest-controls {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
       gap: 10px;
       margin-bottom: 14px;
       align-items: end;
@@ -265,6 +446,7 @@ export function renderDashboardHtml() {
       font-size: 0.74rem;
       color: var(--muted);
       margin-bottom: 4px;
+      white-space: nowrap;
     }
     .field select, .field input {
       width: 100%;
@@ -274,23 +456,37 @@ export function renderDashboardHtml() {
       border-radius: 7px;
       padding: 8px 10px;
       font-family: var(--mono);
-      font-size: 0.83rem;
+      font-size: 0.82rem;
       outline: none;
     }
     .field select:focus, .field input:focus {
       border-color: var(--amber);
+    }
+    .bt-actions {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      grid-column: span 2;
+    }
+    @media (max-width: 520px) {
+      .bt-actions { grid-column: 1 / -1; }
     }
     .btn-primary {
       background: var(--amber);
       color: #11161d;
       border: none;
       border-radius: 7px;
-      padding: 9px 16px;
+      padding: 0 14px;
       font-weight: 700;
-      font-size: 0.85rem;
+      font-size: 0.83rem;
       cursor: pointer;
       transition: filter 0.15s ease;
       height: 36px;
+      white-space: nowrap;
+      flex: 1 1 auto;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
     }
     .btn-primary:hover { filter: brightness(1.08); }
     .btn-primary:disabled { opacity: 0.6; cursor: wait; }
@@ -325,7 +521,7 @@ export function renderDashboardHtml() {
     }
     .status-note {
       font-family: var(--mono);
-      font-size: 0.78rem;
+      font-size: 0.77rem;
       color: var(--muted);
     }
   </style>
@@ -334,8 +530,8 @@ export function renderDashboardHtml() {
   <div class="shell">
     <header>
       <div class="brand">
-        <h1>Stock Pulse 量化监控与策略回测终端</h1>
-        <p>GitHub Actions 每 30 分钟抓取清洗 · Antigravity SDK 结构化研判 · S3/R2 对象存储 · Cloudflare Worker 边缘回测</p>
+        <h1>KLSE Pulse · 马股与权证量化看板及多周期回测终端</h1>
+        <p>GitHub Actions 每 30 分钟抓取清洗 · Antigravity SDK 结构化研判 · Cloudflare D1 边缘数据库 · KLSE UDF 多周期/权证实时代理</p>
       </div>
       <div class="meta-strip">
         <span class="tag" id="storageTag">存储源: 加载中...</span>
@@ -343,6 +539,32 @@ export function renderDashboardHtml() {
         <span class="tag" id="regimeTag">市场状态: --</span>
       </div>
     </header>
+
+    <div class="toolbar-row">
+      <div class="search-wrap">
+        <input
+          id="klseSearchInput"
+          class="search-input"
+          type="search"
+          placeholder="搜索全马股票 / 权证 / ETF（如 1155、MAYBANK、11551L、5102WB、INARI）"
+          autocomplete="off"
+        />
+        <div id="klseSearchDropdown" class="search-dropdown"></div>
+      </div>
+
+      <div class="screener-inline">
+        <span style="color:var(--muted)">D1 筛选:</span>
+        <select id="scrTrend">
+          <option value="">全部趋势</option>
+          <option value="UPTREND">UPTREND</option>
+          <option value="CONSOLIDATION">CONSOLIDATION</option>
+          <option value="DOWNTREND">DOWNTREND</option>
+        </select>
+        <input id="scrMaxRsi" type="number" value="100" min="5" max="100" style="width:74px" title="最大 RSI14" />
+        <button id="scrRunBtn" class="btn-ghost" type="button">SQL 筛选</button>
+      </div>
+    </div>
+    <div id="screenerHits" class="screener-hits"></div>
 
     <section class="ticker-strip" id="tickerStrip" aria-label="关注标的"></section>
 
@@ -357,6 +579,7 @@ export function renderDashboardHtml() {
             <span style="color:rgba(139,148,158,0.7)">Bollinger</span>
           </div>
         </div>
+        <div class="tf-strip" id="tfStrip" aria-label="K线周期切换"></div>
         <canvas id="priceCanvas" height="300"></canvas>
         <div class="kpi-row" id="indicatorKpis"></div>
       </div>
@@ -374,7 +597,7 @@ export function renderDashboardHtml() {
 
     <section class="panel" aria-label="策略回测实验室">
       <div class="panel-head">
-        <h2 class="panel-title">Backtest 策略回测实验室（Worker 实时计算 / 含手续费与滑点）</h2>
+        <h2 class="panel-title">Backtest 多周期策略回测实验室（Worker 实时计算 / 含手续费与滑点）</h2>
         <span class="status-note" id="btStatus">就绪</span>
       </div>
 
@@ -382,6 +605,19 @@ export function renderDashboardHtml() {
         <div class="field">
           <label for="btSymbol">回测标的</label>
           <select id="btSymbol"></select>
+        </div>
+        <div class="field">
+          <label for="btTf">K线周期</label>
+          <select id="btTf">
+            <option value="1d" selected>日K (1d)</option>
+            <option value="1w">周K (1w · ISO聚合)</option>
+            <option value="4h">4小时K (4h)</option>
+            <option value="1h">60分K (1h)</option>
+            <option value="30m">30分K (30m)</option>
+            <option value="15m">15分K (15m)</option>
+            <option value="5m">5分K (5m)</option>
+            <option value="1m">1分K (1m)</option>
+          </select>
         </div>
         <div class="field">
           <label for="btStrategy">交易策略</label>
@@ -393,7 +629,7 @@ export function renderDashboardHtml() {
           </select>
         </div>
         <div class="field">
-          <label for="btCapital">初始资金 (\$)</label>
+          <label for="btCapital">初始资金 (RM)</label>
           <input id="btCapital" type="number" value="10000" min="100" step="1000" />
         </div>
         <div class="field" id="wrapFast">
@@ -424,7 +660,7 @@ export function renderDashboardHtml() {
           <label for="btFees">双边滑点+佣金 (bps)</label>
           <input id="btFees" type="number" value="10" min="0" max="100" />
         </div>
-        <div style="display:flex;gap:8px;align-items:center">
+        <div class="bt-actions">
           <button class="btn-primary" id="runBtBtn" type="button">运行回测</button>
           <button class="btn-primary" id="saveBtBtn" type="button" style="background:var(--surface-elev);color:var(--text);border:1px solid var(--border-strong)">存档到 D1</button>
         </div>
@@ -439,19 +675,19 @@ export function renderDashboardHtml() {
       </div>
       <canvas id="equityCanvas" height="260"></canvas>
 
-      <div class="kpi-row" id="btMetrics"></div>
+      <div class="kpi-row bt-kpis" id="btMetrics"></div>
 
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
-              <th>入场日期</th>
-              <th>出场日期</th>
-              <th>入场价</th>
-              <th>出场价</th>
+              <th>入场时间</th>
+              <th>出场时间</th>
+              <th>入场价 (RM)</th>
+              <th>出场价 (RM)</th>
               <th>触发原因</th>
               <th>收益率</th>
-              <th>盈亏 (\$)</th>
+              <th>盈亏 (RM)</th>
             </tr>
           </thead>
           <tbody id="tradeBody"></tbody>
@@ -469,6 +705,7 @@ export function renderDashboardHtml() {
               <tr>
                 <th>时间</th>
                 <th>标的</th>
+                <th>周期</th>
                 <th>策略</th>
                 <th>收益</th>
                 <th>Alpha</th>
@@ -484,14 +721,44 @@ export function renderDashboardHtml() {
   </div>
 
   <script>
+    const TIMEFRAMES = [
+      ["1m", "1分K"],
+      ["5m", "5分K"],
+      ["15m", "15分K"],
+      ["30m", "30分K"],
+      ["1h", "1小时"],
+      ["4h", "4小时"],
+      ["1d", "日K"],
+      ["1w", "周K"]
+    ];
+    const STRATEGY_LABELS = {
+      sma_cross: "SMA均线交叉",
+      rsi_reversion: "RSI均值回归",
+      macd_momentum: "MACD动量",
+      bb_breakout: "布林带回归"
+    };
+    const REASON_LABELS = {
+      signal_exit: "信号平仓",
+      stop_loss: "止损平仓",
+      take_profit: "止盈平仓"
+    };
+
     const state = {
       latest: null,
-      selectedSymbol: "SPY",
+      selectedSymbol: "1155",
+      selectedTf: "1d",
+      customSymbols: {},
       tickerCache: {},
     };
 
     function fmtNum(v, digits = 2) {
       return typeof v === "number" && Number.isFinite(v) ? v.toFixed(digits) : "--";
+    }
+
+    function fmtPrice(v) {
+      if (typeof v !== "number" || !Number.isFinite(v)) return "--";
+      const d = Math.abs(v) < 1 ? 3 : Math.abs(v) < 10 ? 3 : 2;
+      return v.toFixed(d);
     }
 
     function fmtPct(v) {
@@ -510,13 +777,26 @@ export function renderDashboardHtml() {
       return { ctx, w: widthCss, h: heightCss };
     }
 
+    function renderTfStrip() {
+      const wrap = document.getElementById("tfStrip");
+      wrap.innerHTML = "";
+      for (const [tf, label] of TIMEFRAMES) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "tf-btn" + (state.selectedTf === tf ? " active" : "");
+        btn.textContent = label;
+        btn.onclick = () => selectTimeframe(tf);
+        wrap.appendChild(btn);
+      }
+    }
+
     function drawPriceChart(tickerData) {
       const canvas = document.getElementById("priceCanvas");
       const { ctx, w, h } = setupCanvas(canvas, 300);
       const bars = (tickerData.bars || []).slice(-140);
       if (!bars.length) return;
 
-      const pad = { top: 18, right: 62, bottom: 26, left: 14 };
+      const pad = { top: 18, right: 64, bottom: 26, left: 14 };
       const cw = w - pad.left - pad.right;
       const ch = h - pad.top - pad.bottom;
 
@@ -532,7 +812,6 @@ export function renderDashboardHtml() {
       const xOf = (i) => pad.left + (i / Math.max(1, bars.length - 1)) * cw;
       const yOf = (v) => pad.top + (1 - (v - minV) / span) * ch;
 
-      // Grid lines & right axis labels
       ctx.strokeStyle = "rgba(255,255,255,0.06)";
       ctx.fillStyle = "#8b949e";
       ctx.font = "11px JetBrains Mono, monospace";
@@ -544,10 +823,9 @@ export function renderDashboardHtml() {
         ctx.moveTo(pad.left, y);
         ctx.lineTo(w - pad.right, y);
         ctx.stroke();
-        ctx.fillText(val.toFixed(1), w - pad.right + 8, y + 4);
+        ctx.fillText(fmtPrice(val), w - pad.right + 8, y + 4);
       }
 
-      // Bollinger Band subtle envelope
       ctx.beginPath();
       let started = false;
       for (let i = 0; i < bars.length; i++) {
@@ -581,12 +859,12 @@ export function renderDashboardHtml() {
       drawLine((b) => b.sma20, "#f0b90b", 1.5);
       drawLine((b) => b.close, "#e6edf3", 2.0);
 
-      // X-axis date ticks
       ctx.fillStyle = "#8b949e";
       const ticks = [0, Math.floor(bars.length / 2), bars.length - 1];
       for (const idx of ticks) {
-        const x = Math.min(w - pad.right - 64, Math.max(pad.left, xOf(idx) - 28));
-        ctx.fillText(bars[idx].date, x, h - 7);
+        const lbl = String(bars[idx].date || bars[idx].time || "");
+        const x = Math.min(w - pad.right - lbl.length * 6.5, Math.max(pad.left, xOf(idx) - 30));
+        ctx.fillText(lbl, x, h - 7);
       }
     }
 
@@ -595,7 +873,7 @@ export function renderDashboardHtml() {
       const { ctx, w, h } = setupCanvas(canvas, 260);
       if (!curve || !curve.length) return;
 
-      const pad = { top: 16, right: 72, bottom: 26, left: 14 };
+      const pad = { top: 16, right: 78, bottom: 26, left: 14 };
       const cw = w - pad.left - pad.right;
       const ch = h - pad.top - pad.bottom;
 
@@ -616,10 +894,9 @@ export function renderDashboardHtml() {
         ctx.moveTo(pad.left, y);
         ctx.lineTo(w - pad.right, y);
         ctx.stroke();
-        ctx.fillText("$" + Math.round(val), w - pad.right + 6, y + 4);
+        ctx.fillText("RM " + Math.round(val), w - pad.right + 6, y + 4);
       }
 
-      // Benchmark dashed line
       ctx.save();
       ctx.setLineDash([5, 4]);
       ctx.beginPath();
@@ -632,7 +909,6 @@ export function renderDashboardHtml() {
       ctx.stroke();
       ctx.restore();
 
-      // Strategy equity solid line
       const finalOutperform = curve[curve.length - 1].equity >= curve[0].equity;
       ctx.beginPath();
       ctx.strokeStyle = finalOutperform ? "#26a69a" : "#ef5350";
@@ -646,8 +922,9 @@ export function renderDashboardHtml() {
       ctx.fillStyle = "#8b949e";
       const ticks = [0, Math.floor(curve.length / 2), curve.length - 1];
       for (const idx of ticks) {
-        const x = Math.min(w - pad.right - 64, Math.max(pad.left, xOf(idx) - 28));
-        ctx.fillText(curve[idx].date, x, h - 7);
+        const lbl = String(curve[idx].date || "");
+        const x = Math.min(w - pad.right - lbl.length * 6.5, Math.max(pad.left, xOf(idx) - 30));
+        ctx.fillText(lbl, x, h - 7);
       }
     }
 
@@ -657,20 +934,29 @@ export function renderDashboardHtml() {
       strip.innerHTML = "";
       sel.innerHTML = "";
 
-      for (const s of state.latest.summaries) {
-        const up = s.changePct1d >= 0;
+      const baseSummaries = state.latest?.summaries || [];
+      const seen = new Set(baseSummaries.map((s) => s.symbol));
+      const list = baseSummaries.slice();
+      for (const [sym, custom] of Object.entries(state.customSymbols)) {
+        if (!seen.has(sym)) list.push(custom);
+      }
+
+      for (const s of list) {
+        const up = (s.changePct1d || 0) >= 0;
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "ticker-card" + (s.symbol === state.selectedSymbol ? " active" : "");
+        const shortName = s.stockName && s.stockName !== s.symbol ? s.stockName : (s.exchange || "KLSE");
         btn.innerHTML = \`
           <div class="ticker-top">
             <span class="ticker-sym">\${s.symbol}</span>
             <span class="ticker-chg \${up ? "up" : "down"}">\${fmtPct(s.changePct1d)}</span>
           </div>
-          <div class="ticker-price">$\${fmtNum(s.close)}</div>
+          <div class="ticker-name" title="\${s.companyName || shortName}">\${shortName}</div>
+          <div class="ticker-price">RM \${fmtPrice(s.close)}</div>
           <div class="ticker-sub">
             <span>RSI \${fmtNum(s.rsi14, 1)}</span>
-            <span>\${s.trend}</span>
+            <span>\${s.trend || "--"}</span>
           </div>
         \`;
         btn.onclick = () => selectSymbol(s.symbol);
@@ -678,7 +964,7 @@ export function renderDashboardHtml() {
 
         const opt = document.createElement("option");
         opt.value = s.symbol;
-        opt.textContent = s.symbol;
+        opt.textContent = s.stockName && s.stockName !== s.symbol ? \`\${s.symbol} · \${s.stockName}\` : s.symbol;
         if (s.symbol === state.selectedSymbol) opt.selected = true;
         sel.appendChild(opt);
       }
@@ -695,14 +981,20 @@ export function renderDashboardHtml() {
       document.getElementById("briefHeadline").textContent = brief.headline_zh || "暂无简报";
       document.getElementById("briefSummary").textContent = brief.summary_zh || "";
 
+      const nameMap = {};
+      for (const s of state.latest.summaries || []) {
+        nameMap[s.symbol] = s.stockName && s.stockName !== s.symbol ? s.stockName : "";
+      }
+
       const list = document.getElementById("briefList");
       list.innerHTML = "";
       for (const item of brief.watchlist_notes || []) {
         const div = document.createElement("div");
         div.className = "brief-item";
+        const nm = nameMap[item.symbol] ? \` (\${nameMap[item.symbol]})\` : "";
         div.innerHTML = \`
           <div class="brief-item-head">
-            <strong>\${item.symbol} · 置信度 \${item.confidence}%</strong>
+            <strong>\${item.symbol}\${nm} · 置信度 \${item.confidence}%</strong>
             <span class="bias-badge bias-\${item.bias}">\${item.bias}</span>
           </div>
           <div style="color:#8b949e;font-family:var(--mono);font-size:0.74rem;margin-bottom:4px">\${item.key_levels}</div>
@@ -716,12 +1008,12 @@ export function renderDashboardHtml() {
     function renderIndicatorKpis(summary) {
       const wrap = document.getElementById("indicatorKpis");
       const items = [
-        ["最新收盘", "$" + fmtNum(summary.close), ""],
-        ["20日动量", fmtPct(summary.changePct20d), summary.changePct20d >= 0 ? "up" : "down"],
+        ["最新收盘", "RM " + fmtPrice(summary.close), ""],
+        ["20周期动量", fmtPct(summary.changePct20d), summary.changePct20d >= 0 ? "up" : "down"],
         ["RSI (14)", fmtNum(summary.rsi14, 1), summary.rsi14 > 70 ? "down" : summary.rsi14 < 30 ? "up" : ""],
-        ["MACD 柱", fmtNum(summary.macdHist, 3), (summary.macdHist || 0) >= 0 ? "up" : "down"],
-        ["ATR (14)", "$" + fmtNum(summary.atr14, 2), ""],
-        ["20日年化波动", fmtNum(summary.vol20dAnn, 1) + "%", ""],
+        ["MACD 柱", fmtNum(summary.macdHist, 4), (summary.macdHist || 0) >= 0 ? "up" : "down"],
+        ["ATR (14)", "RM " + fmtPrice(summary.atr14), ""],
+        ["年化波动率", fmtNum(summary.vol20dAnn, 1) + "%", ""],
       ];
       wrap.innerHTML = items.map(([k, v, cls]) => \`
         <div class="kpi">
@@ -731,21 +1023,50 @@ export function renderDashboardHtml() {
       \`).join("");
     }
 
-    async function selectSymbol(symbol) {
-      state.selectedSymbol = symbol;
-      renderTickerStrip();
-      document.getElementById("btSymbol").value = symbol;
+    async function selectTimeframe(tf) {
+      state.selectedTf = tf;
+      document.getElementById("btTf").value = tf;
+      renderTfStrip();
+      await selectSymbol(state.selectedSymbol, tf);
+    }
 
-      if (!state.tickerCache[symbol]) {
-        const res = await fetch("/api/ticker/" + encodeURIComponent(symbol));
-        state.tickerCache[symbol] = await res.json();
+    async function selectSymbol(symbol, tfOverride = null) {
+      const sym = String(symbol || "").trim().toUpperCase();
+      const tf = tfOverride || state.selectedTf || "1d";
+      state.selectedSymbol = sym;
+      state.selectedTf = tf;
+      renderTfStrip();
+
+      const cacheKey = sym + ":" + tf;
+      if (!state.tickerCache[cacheKey]) {
+        const res = await fetch("/api/ticker/" + encodeURIComponent(sym) + "?tf=" + encodeURIComponent(tf));
+        if (!res.ok) {
+          const errJson = await res.json().catch(() => ({}));
+          document.getElementById("btStatus").textContent = "加载失败: " + (errJson.error || res.status);
+          return;
+        }
+        state.tickerCache[cacheKey] = await res.json();
       }
-      const data = state.tickerCache[symbol];
+
+      const data = state.tickerCache[cacheKey];
+      const inLatest = (state.latest?.summaries || []).some((s) => s.symbol === sym);
+      if (!inLatest && data.summary) {
+        state.customSymbols[sym] = data.summary;
+      }
+
+      renderTickerStrip();
+      document.getElementById("btSymbol").value = sym;
+      document.getElementById("btTf").value = tf;
+
+      const labelMap = Object.fromEntries(TIMEFRAMES);
+      const shortName = data.summary?.stockName && data.summary.stockName !== sym ? \` (\${data.summary.stockName})\` : "";
+      const tfLabel = labelMap[tf] || tf;
+      const barCount = Math.min(140, (data.bars || []).length);
       document.getElementById("chartTitle").textContent =
-        symbol + " · 近140日趋势与布林带 (" + data.summary.source + ")";
+        \`\${sym}\${shortName} · \${tfLabel} 近\${barCount}根与布林带 (\${data.summary?.source || data.storageSource})\`;
       drawPriceChart(data);
       renderIndicatorKpis(data.summary);
-      await executeBacktest();
+      await executeBacktest(false);
     }
 
     function toggleStrategyInputs() {
@@ -766,14 +1087,15 @@ export function renderDashboardHtml() {
         document.getElementById("savedRunsCount").textContent = runs.length + " 条记录";
         const body = document.getElementById("savedRunsBody");
         if (!runs.length) {
-          body.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#8b949e">暂无存档记录（点击上方「存档到 D1」保存）</td></tr>';
+          body.innerHTML = '<tr><td colspan="8" style="text-align:center;color:#8b949e">暂无存档记录（点击上方「存档到 D1」保存）</td></tr>';
           return;
         }
         body.innerHTML = runs.map((r) => \`
           <tr>
             <td>\${new Date(r.createdAt).toLocaleString("zh-CN", { hour12: false })}</td>
             <td>\${r.symbol}</td>
-            <td>\${r.strategy}</td>
+            <td>\${r.params?.timeframe || "1d"}</td>
+            <td>\${STRATEGY_LABELS[r.strategy] || r.strategy}</td>
             <td class="\${r.metrics.totalReturnPct >= 0 ? "up" : "down"}">\${fmtPct(r.metrics.totalReturnPct)}</td>
             <td class="\${r.metrics.alphaPct >= 0 ? "up" : "down"}">\${fmtPct(r.metrics.alphaPct)}</td>
             <td class="down">-\${fmtNum(r.metrics.maxDrawdownPct)}%</td>
@@ -794,6 +1116,7 @@ export function renderDashboardHtml() {
       try {
         const payload = {
           symbol: document.getElementById("btSymbol").value,
+          tf: document.getElementById("btTf").value,
           strategy: document.getElementById("btStrategy").value,
           initialCapital: Number(document.getElementById("btCapital").value),
           fastPeriod: Number(document.getElementById("btFast").value),
@@ -818,7 +1141,7 @@ export function renderDashboardHtml() {
         drawEquityChart(data.equityCurve);
         const m = data.metrics;
         const metricCards = [
-          ["期末净值", "$" + fmtNum(m.finalEquity), m.totalReturnPct >= 0 ? "up" : "down"],
+          ["期末净值", "RM " + fmtNum(m.finalEquity), m.totalReturnPct >= 0 ? "up" : "down"],
           ["策略总收益", fmtPct(m.totalReturnPct), m.totalReturnPct >= 0 ? "up" : "down"],
           ["买入持有收益", fmtPct(m.benchmarkReturnPct), m.benchmarkReturnPct >= 0 ? "up" : "down"],
           ["超额 Alpha", fmtPct(m.alphaPct), m.alphaPct >= 0 ? "up" : "down"],
@@ -842,9 +1165,9 @@ export function renderDashboardHtml() {
             <tr>
               <td>\${t.entryDate}</td>
               <td>\${t.exitDate}</td>
-              <td>$\${fmtNum(t.entryPrice)}</td>
-              <td>$\${fmtNum(t.exitPrice)}</td>
-              <td>\${t.exitReason}</td>
+              <td>RM \${fmtPrice(t.entryPrice)}</td>
+              <td>RM \${fmtPrice(t.exitPrice)}</td>
+              <td>\${REASON_LABELS[t.exitReason] || t.exitReason}</td>
               <td class="\${t.returnPct >= 0 ? "up" : "down"}">\${fmtPct(t.returnPct)}</td>
               <td class="\${t.pnl >= 0 ? "up" : "down"}">\${t.pnl >= 0 ? "+" : ""}\${fmtNum(t.pnl)}</td>
             </tr>
@@ -855,7 +1178,7 @@ export function renderDashboardHtml() {
           ? \` · 持仓中(浮盈 \${fmtPct(data.openPosition.unrealizedReturnPct)})\`
           : "";
         const savedNote = data.savedAt ? " · 已存档至 D1" : "";
-        status.textContent = \`完成 (\${data.params.startDate} ~ \${data.params.endDate}, \${data.params.barsEvaluated} bars\${openNote}\${savedNote})\`;
+        status.textContent = \`完成 [\${data.params.timeframe || payload.tf}] (\${data.params.startDate} ~ \${data.params.endDate}, \${data.params.barsEvaluated} bars\${openNote}\${savedNote})\`;
         if (data.savedAt) await loadSavedRuns();
       } catch (err) {
         status.textContent = "错误: " + err.message;
@@ -865,7 +1188,88 @@ export function renderDashboardHtml() {
       }
     }
 
+    let searchTimer = null;
+    function setupSearchAndScreener() {
+      const input = document.getElementById("klseSearchInput");
+      const dropdown = document.getElementById("klseSearchDropdown");
+
+      input.addEventListener("input", () => {
+        clearTimeout(searchTimer);
+        const q = input.value.trim();
+        if (q.length < 2) {
+          dropdown.classList.remove("open");
+          dropdown.innerHTML = "";
+          return;
+        }
+        searchTimer = setTimeout(async () => {
+          try {
+            const res = await fetch("/api/klse/search?q=" + encodeURIComponent(q));
+            const data = await res.json();
+            const items = data.results || [];
+            if (!items.length) {
+              dropdown.innerHTML = '<div class="search-opt"><span>无匹配 KLSE 股票或权证</span></div>';
+              dropdown.classList.add("open");
+              return;
+            }
+            dropdown.innerHTML = "";
+            for (const it of items) {
+              const btn = document.createElement("button");
+              btn.type = "button";
+              btn.className = "search-opt";
+              const priceTxt = it.price > 0 ? "RM " + fmtPrice(it.price) : it.sector;
+              btn.innerHTML = \`
+                <div style="min-width:0">
+                  <div><strong>\${it.stockCode}</strong> · \${it.stockName}</div>
+                  <div class="search-sub">\${it.companyName} (\${it.sector})</div>
+                </div>
+                <span style="color:var(--amber);white-space:nowrap">\${priceTxt}</span>
+              \`;
+              btn.onclick = () => {
+                dropdown.classList.remove("open");
+                input.value = it.stockCode + " · " + it.stockName;
+                selectSymbol(it.stockCode, state.selectedTf);
+              };
+              dropdown.appendChild(btn);
+            }
+            dropdown.classList.add("open");
+          } catch {}
+        }, 250);
+      });
+
+      document.addEventListener("click", (e) => {
+        if (!e.target.closest(".search-wrap")) dropdown.classList.remove("open");
+      });
+
+      document.getElementById("scrRunBtn").addEventListener("click", async () => {
+        const trend = document.getElementById("scrTrend").value;
+        const maxRsi = document.getElementById("scrMaxRsi").value || 100;
+        const params = new URLSearchParams({ maxRsi: String(maxRsi) });
+        if (trend) params.set("trend", trend);
+        const res = await fetch("/api/screener?" + params.toString());
+        const data = await res.json();
+        const box = document.getElementById("screenerHits");
+        const rows = data.results || [];
+        if (!rows.length) {
+          box.innerHTML = '<span style="color:var(--muted)">SQL 筛选无符合条件的标的</span>';
+          box.classList.add("open");
+          return;
+        }
+        box.innerHTML = '<span style="color:var(--muted)">D1 命中 (' + rows.length + '):</span>';
+        for (const r of rows) {
+          const pill = document.createElement("button");
+          pill.type = "button";
+          pill.className = "hit-pill";
+          pill.textContent = \`\${r.symbol} (\${r.stockName || r.symbol}) · RSI \${fmtNum(r.rsi14, 1)} · \${r.trend}\`;
+          pill.onclick = () => selectSymbol(r.symbol, state.selectedTf);
+          box.appendChild(pill);
+        }
+        box.classList.add("open");
+      });
+    }
+
     async function init() {
+      renderTfStrip();
+      setupSearchAndScreener();
       const res = await fetch("/api/latest");
       const data = await res.json();
       state.latest = data;
@@ -877,7 +1281,7 @@ export function renderDashboardHtml() {
         "更新时间: " + new Date(data.updatedAt).toLocaleString("zh-CN", { hour12: false });
 
       renderAgentBrief();
-      await selectSymbol(state.selectedSymbol);
+      await selectSymbol(state.selectedSymbol, "1d");
       await loadSavedRuns();
     }
 
@@ -885,11 +1289,12 @@ export function renderDashboardHtml() {
       toggleStrategyInputs();
       executeBacktest(false);
     });
-    document.getElementById("btSymbol").addEventListener("change", (e) => selectSymbol(e.target.value));
+    document.getElementById("btSymbol").addEventListener("change", (e) => selectSymbol(e.target.value, state.selectedTf));
+    document.getElementById("btTf").addEventListener("change", (e) => selectTimeframe(e.target.value));
     document.getElementById("runBtBtn").addEventListener("click", () => executeBacktest(false));
     document.getElementById("saveBtBtn").addEventListener("click", () => executeBacktest(true));
     window.addEventListener("resize", () => {
-      const td = state.tickerCache[state.selectedSymbol];
+      const td = state.tickerCache[state.selectedSymbol + ":" + state.selectedTf];
       if (td) drawPriceChart(td);
     });
 

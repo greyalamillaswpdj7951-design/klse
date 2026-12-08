@@ -6,6 +6,11 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { runBacktest } from "../src/backtest.js";
 import { handleRequest } from "../src/index.js";
+import {
+  aggregateDailyToWeekly,
+  enrichBarsWithIndicators,
+  normalizeTimeframe,
+} from "../src/klse_udf.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const schemaSql = fs.readFileSync(path.resolve(__dirname, "..", "schema.sql"), "utf8");
@@ -110,16 +115,55 @@ test("runBacktest executes SMA crossover and computes valid metrics", () => {
   assert.ok(res.metrics.maxDrawdownPct >= 0);
 });
 
-test("runBacktest supports RSI reversion and stop-loss", () => {
-  const bars = makeSyntheticBars(120);
-  const res = runBacktest(bars, {
+test("runBacktest supports RSI reversion, stop-loss, and sub-RM1 warrant precision", () => {
+  const warrantBars = makeSyntheticBars(120).map((b, i) => ({
+    ...b,
+    open: Number((0.12 + Math.sin(i / 6) * 0.03).toFixed(4)),
+    high: Number((0.13 + Math.sin(i / 6) * 0.03).toFixed(4)),
+    low: Number((0.11 + Math.sin(i / 6) * 0.03).toFixed(4)),
+    close: Number((0.125 + Math.sin(i / 6) * 0.03).toFixed(4)),
+  }));
+  const res = runBacktest(warrantBars, {
     strategy: "rsi_reversion",
+    tf: "1w",
+    barsPerYear: 52,
     rsiOversold: 32,
     rsiOverbought: 68,
     stopLossPct: 4,
   });
   assert.equal(res.params.strategy, "rsi_reversion");
+  assert.equal(res.params.timeframe, "1w");
+  assert.equal(res.params.barsPerYear, 52);
   assert.ok(res.metrics.tradeCount >= 1);
+  assert.ok(res.trades[0].entryPrice < 1);
+});
+
+test("KLSE UDF helpers normalize timeframes, aggregate ISO weeks, and enrich indicators", () => {
+  assert.equal(normalizeTimeframe("W"), "1w");
+  assert.equal(normalizeTimeframe("60"), "1h");
+  assert.equal(normalizeTimeframe("day"), "1d");
+
+  const daily = [
+    { time: "2026-11-30", open: 10.0, high: 10.2, low: 9.9, close: 10.1, volume: 1000 },
+    { time: "2026-12-01", open: 10.1, high: 10.5, low: 10.0, close: 10.4, volume: 2000 },
+    { time: "2026-12-04", open: 10.4, high: 10.45, low: 9.8, close: 10.35, volume: 1500 },
+    { time: "2026-12-07", open: 10.35, high: 10.6, low: 10.3, close: 10.55, volume: 3000 },
+  ];
+  const weekly = aggregateDailyToWeekly(daily);
+  assert.equal(weekly.length, 2);
+  assert.equal(weekly[0].time, "2026-12-04");
+  assert.equal(weekly[0].open, 10.0);
+  assert.equal(weekly[0].high, 10.5);
+  assert.equal(weekly[0].low, 9.8);
+  assert.equal(weekly[0].close, 10.35);
+  assert.equal(weekly[0].volume, 4500);
+  assert.equal(weekly[1].time, "2026-12-07");
+
+  const enriched = enrichBarsWithIndicators(makeSyntheticBars(60), "1h");
+  assert.equal(enriched.length, 60);
+  assert.ok(typeof enriched[59].sma50 === "number");
+  assert.ok(typeof enriched[59].rsi14 === "number");
+  assert.ok(typeof enriched[59].macdHist === "number");
 });
 
 test("Worker handleRequest reads from Cloudflare D1, filters screener, and saves backtests", async () => {
@@ -128,7 +172,9 @@ test("Worker handleRequest reads from Cloudflare D1, filters screener, and saves
 
   const uiRes = await handleRequest(new Request("https://example.com/"), env);
   assert.equal(uiRes.status, 200);
-  assert.ok((await uiRes.text()).includes("存档到 D1"));
+  const html = await uiRes.text();
+  assert.ok(html.includes("存档到 D1"));
+  assert.ok(html.includes("klseSearchInput"));
 
   const latestRes = await handleRequest(new Request("https://example.com/api/latest"), env);
   assert.equal(latestRes.status, 200);
@@ -152,6 +198,7 @@ test("Worker handleRequest reads from Cloudflare D1, filters screener, and saves
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         symbol: "TEST",
+        tf: "1d",
         strategy: "macd_momentum",
         initialCapital: 10000,
         save: true,

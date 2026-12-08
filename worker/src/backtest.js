@@ -42,11 +42,14 @@ function round2(n) {
   return Math.round(n * 100) / 100;
 }
 
+function roundPrice(n) {
+  if (!Number.isFinite(n)) return 0;
+  const factor = Math.abs(n) < 1 ? 10000 : Math.abs(n) < 10 ? 1000 : 100;
+  return Math.round(n * factor) / factor;
+}
+
 /**
- * Execute a bar-by-bar long-only backtest with next-bar execution / friction & risk controls.
- * Signals are evaluated at bar[i] close and executed at bar[i].close (or realistic next-bar open).
- * Here we use bar[i] close signal -> executed at bar[i] close with commission + slippage friction,
- * and stop-loss / take-profit checked against bar[i].low / bar[i].high on subsequent bars.
+ * Execute a bar-by-bar long-only backtest with friction & risk controls.
  */
 export function runBacktest(bars, rawParams = {}) {
   if (!Array.isArray(bars) || bars.length < 30) {
@@ -54,6 +57,8 @@ export function runBacktest(bars, rawParams = {}) {
   }
 
   const strategy = String(rawParams.strategy || "sma_cross");
+  const timeframe = String(rawParams.tf || rawParams.timeframe || "1d").toLowerCase();
+  const barsPerYear = Math.max(12, Math.min(245 * 360, Number(rawParams.barsPerYear ?? 245)));
   const initialCapital = Math.max(100, Number(rawParams.initialCapital ?? 10000));
   const fastPeriod = Math.max(2, Math.min(100, Number(rawParams.fastPeriod ?? 20)));
   const slowPeriod = Math.max(fastPeriod + 1, Math.min(250, Number(rawParams.slowPeriod ?? 50)));
@@ -67,12 +72,21 @@ export function runBacktest(bars, rawParams = {}) {
   const startDate = rawParams.startDate ? String(rawParams.startDate) : "";
   const endDate = rawParams.endDate ? String(rawParams.endDate) : "";
 
-  const filtered = bars.filter((b) => {
-    if (!b || typeof b.close !== "number" || b.close <= 0) return false;
-    if (startDate && b.date < startDate) return false;
-    if (endDate && b.date > endDate) return false;
-    return true;
-  });
+  const filtered = bars
+    .filter((b) => {
+      const bDate = b && (b.date || b.time);
+      if (!b || !bDate || typeof b.close !== "number" || b.close <= 0) return false;
+      if (startDate && bDate < startDate) return false;
+      if (endDate && bDate > endDate) return false;
+      return true;
+    })
+    .map((b) => ({
+      ...b,
+      date: b.date || b.time,
+      open: typeof b.open === "number" && b.open > 0 ? b.open : b.close,
+      high: typeof b.high === "number" && b.high > 0 ? b.high : b.close,
+      low: typeof b.low === "number" && b.low > 0 ? b.low : b.close,
+    }));
 
   if (filtered.length < 30) {
     throw new Error("Filtered date range has fewer than 30 bars.");
@@ -94,7 +108,7 @@ export function runBacktest(bars, rawParams = {}) {
 
   const equityCurve = [];
   const trades = [];
-  const dailyReturns = [];
+  const barReturns = [];
   let prevEquity = initialCapital;
 
   for (let i = 0; i < filtered.length; i++) {
@@ -123,8 +137,8 @@ export function runBacktest(bars, rawParams = {}) {
         trades.push({
           entryDate,
           exitDate: bar.date,
-          entryPrice: round2(entryPrice),
-          exitPrice: round2(execPrice),
+          entryPrice: roundPrice(entryPrice),
+          exitPrice: roundPrice(execPrice),
           returnPct: round2(retPct),
           pnl: round2(pnl),
           exitReason,
@@ -178,8 +192,8 @@ export function runBacktest(bars, rawParams = {}) {
       trades.push({
         entryDate,
         exitDate: bar.date,
-        entryPrice: round2(entryPrice),
-        exitPrice: round2(bar.close),
+        entryPrice: roundPrice(entryPrice),
+        exitPrice: roundPrice(bar.close),
         returnPct: round2(retPct),
         pnl: round2(pnl),
         exitReason: "signal_exit",
@@ -196,7 +210,7 @@ export function runBacktest(bars, rawParams = {}) {
     if (ddPct > maxDrawdownPct) maxDrawdownPct = ddPct;
 
     if (i > 0 && prevEquity > 0) {
-      dailyReturns.push((equity - prevEquity) / prevEquity);
+      barReturns.push((equity - prevEquity) / prevEquity);
     }
     prevEquity = equity;
 
@@ -210,15 +224,14 @@ export function runBacktest(bars, rawParams = {}) {
     });
   }
 
-  // Close open position at mark-to-market on final bar for trade summary (without charging extra exit fee in equity)
   let openPosition = null;
   if (shares > 0) {
     const lastBar = filtered[filtered.length - 1];
     const markRet = ((lastBar.close / entryPrice) - 1) * 100;
     openPosition = {
       entryDate,
-      entryPrice: round2(entryPrice),
-      currentPrice: lastBar.close,
+      entryPrice: roundPrice(entryPrice),
+      currentPrice: roundPrice(lastBar.close),
       unrealizedReturnPct: round2(markRet),
     };
   }
@@ -227,17 +240,17 @@ export function runBacktest(bars, rawParams = {}) {
   const finalBenchmark = equityCurve[equityCurve.length - 1].benchmark;
   const totalReturnPct = ((finalEquity / initialCapital) - 1) * 100;
   const benchmarkReturnPct = ((finalBenchmark / initialCapital) - 1) * 100;
-  const years = Math.max(1 / 252, filtered.length / 252);
+  const years = Math.max(1 / barsPerYear, filtered.length / barsPerYear);
   const cagrPct = (Math.pow(finalEquity / initialCapital, 1 / years) - 1) * 100;
 
   let sharpeRatio = 0;
-  if (dailyReturns.length > 5) {
-    const mean = dailyReturns.reduce((a, b) => a + b, 0) / dailyReturns.length;
+  if (barReturns.length > 5) {
+    const mean = barReturns.reduce((a, b) => a + b, 0) / barReturns.length;
     const variance =
-      dailyReturns.reduce((a, r) => a + (r - mean) ** 2, 0) / dailyReturns.length;
+      barReturns.reduce((a, r) => a + (r - mean) ** 2, 0) / barReturns.length;
     const std = Math.sqrt(variance);
     if (std > 0) {
-      sharpeRatio = (mean / std) * Math.sqrt(252);
+      sharpeRatio = (mean / std) * Math.sqrt(barsPerYear);
     }
   }
 
@@ -252,6 +265,8 @@ export function runBacktest(bars, rawParams = {}) {
   return {
     params: {
       strategy,
+      timeframe,
+      barsPerYear,
       initialCapital,
       fastPeriod,
       slowPeriod,

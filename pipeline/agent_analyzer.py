@@ -50,11 +50,12 @@ def build_deterministic_fallback(
                 "symbol": s["symbol"],
                 "bias": bias,
                 "confidence": 65,
-                "key_levels": f"SMA20={sma20} / SMA50={sma50}",
+                "key_levels": f"SMA20=RM {sma20} / SMA50=RM {sma50}",
                 "rationale_zh": (
-                    f"最新收盘 {s['close']}（{chg:+.2f}%），RSI14={rsi:.1f}，处于 {trend}。"
+                    f"{s.get('stockName') or s['symbol']} 最新收盘 RM {s['close']}（{chg:+.2f}%），"
+                    f"RSI14={rsi:.1f}，处于 {trend}。"
                 ),
-                "risk_note_zh": "注意均线支撑/压力及成交量配合情况。",
+                "risk_note_zh": "留意马股均线支撑/阻力及成交量（Shares）配合情况。",
             }
         )
     return {
@@ -62,8 +63,8 @@ def build_deterministic_fallback(
         "fallbackReason": reason,
         "generatedAt": datetime.now(timezone.utc).isoformat(),
         "market_regime": regime,
-        "headline_zh": f"量化快照更新（{up_count}/{len(summaries)} 只标的收涨）",
-        "summary_zh": "已基于清洗后的 OHLCV 与均线/RSI/MACD 指标完成定量研判。",
+        "headline_zh": f"马股 KLSE 量化快照更新（{up_count}/{len(summaries)} 只标的收涨）",
+        "summary_zh": "已基于 MYT 时区对齐的 KLSE OHLCV 与均线/RSI/MACD 指标完成定量研判。",
         "watchlist_notes": notes,
     }
 
@@ -75,21 +76,22 @@ async def _run_antigravity_analysis(
 ) -> Dict[str, Any]:
     compact_payload = json.dumps(summaries, ensure_ascii=False)
     prompt = (
-        "以下是刚完成清洗并计算好技术指标的美股关注列表最新截面数据（JSON）：\n"
+        "以下是刚完成清洗（MYT 时区对齐、成交量为股数 Shares）并计算好技术指标的马来西亚交易所（KLSE / Bursa Malaysia）关注列表最新截面数据（JSON）：\n"
         f"{compact_payload}\n\n"
-        "请作为严谨的量化投研分析师，结合涨跌幅、20日动量、SMA20/SMA50 排列、RSI14、MACD 柱状图与量比，"
+        "请作为严谨的马股量化投研分析师，结合涨跌幅、20日动量、SMA20/SMA50 排列、RSI14、MACD 柱状图、ATR14 与量比，"
         "生成结构化中文市场简报。要求：\n"
         "1. 客观依据给出的指标数据，不编造未提供的新闻或价格；\n"
-        "2. 每个标的给出明确多空偏向（BULLISH/NEUTRAL/BEARISH）、置信度(1-100)、关键价位、简短理由和风险提示；\n"
-        "3. 输出严格匹配 MarketBrief JSON Schema。"
+        "2. 货币单位为令吉（RM），提及个股时可附上简称（如 1155 MAYBANK），且避免重复列举同一只股票名称；\n"
+        "3. 每个标的给出明确多空偏向（BULLISH/NEUTRAL/BEARISH）、置信度(1-100)、关键价位（RM）、简短理由和风险提示；\n"
+        "4. 输出严格匹配 MarketBrief JSON Schema。"
     )
 
     config = LocalAgentConfig(
         api_key=api_key,
         model=model,
         system_instructions=(
-            "You are a quantitative market analyst. Analyze the provided pre-computed "
-            "JSON indicators directly and return structured JSON matching MarketBrief. "
+            "You are a quantitative Bursa Malaysia (KLSE) market analyst. Analyze the provided "
+            "pre-computed JSON indicators directly and return structured JSON matching MarketBrief. "
             "Do not call external tools."
         ),
         capabilities=types.CapabilitiesConfig(
