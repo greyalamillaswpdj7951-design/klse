@@ -115,7 +115,9 @@ async function readUniverseMeta(symbol, env) {
     const row = await env.DB.prepare(
       `SELECT symbol, stock_name, company_name, market, sector, syariah, price, change_pct, week_52,
               volume, eps, dps, nta, pe, dy, roe, ptbv, mcap_m, rsi14, sma20, sma50, trend,
-              bars_count, earliest_date, latest_date, data_source, updated_at
+              bars_count, earliest_date, latest_date, data_source,
+              issued_shares, float_shares, free_float_pct, insider_pct, institution_pct, float_source,
+              updated_at
        FROM klse_universe WHERE symbol = ?`
     )
       .bind(symbol)
@@ -145,6 +147,12 @@ async function readUniverseMeta(symbol, env) {
       earliestDate: row.earliest_date || "",
       latestDate: row.latest_date || "",
       dataSource: row.data_source || "",
+      issuedShares: row.issued_shares ? Number(row.issued_shares) : null,
+      floatShares: row.float_shares ? Number(row.float_shares) : null,
+      freeFloatPct: row.free_float_pct !== null && row.free_float_pct !== undefined ? Number(row.free_float_pct) : null,
+      insiderPct: row.insider_pct !== null && row.insider_pct !== undefined ? Number(row.insider_pct) : null,
+      institutionPct: row.institution_pct !== null && row.institution_pct !== undefined ? Number(row.institution_pct) : null,
+      floatSource: row.float_source || null,
     };
   } catch (_) {
     return null;
@@ -557,6 +565,8 @@ async function screenTickers(url, env) {
       const whereSql = conds.length > 0 ? `WHERE ${conds.join(" AND ")}` : "";
       const sortMap = {
         smart_net: "COALESCE(l.smart_net_rm, -1000000000) DESC, COALESCE(l.active_buy_ratio, 0) DESC, COALESCE(u.mcap_m, 0) DESC",
+        xl_float_desc: "CASE WHEN u.float_shares > 0 AND l.has_l2 = 1 THEN ((l.smart_buy_shares - l.smart_sell_shares) * 100.0 / u.float_shares) ELSE -999999 END DESC, COALESCE(l.smart_net_rm, -1000000000) DESC",
+        float_asc: "CASE WHEN u.float_shares > 0 THEN 0 ELSE 1 END ASC, COALESCE(u.float_shares, 1000000000000) ASC",
         rsi_asc: "CASE WHEN u.rsi14 IS NULL THEN 1 ELSE 0 END ASC, u.rsi14 ASC, COALESCE(u.mcap_m, 0) DESC",
         rsi_desc: "COALESCE(u.rsi14, -1) DESC",
         dy_desc: "COALESCE(u.dy, -1) DESC, COALESCE(u.mcap_m, 0) DESC",
@@ -575,7 +585,8 @@ async function screenTickers(url, env) {
       const listSql = `SELECT u.symbol, u.stock_name, u.company_name, u.market, u.sector, u.syariah,
                               u.price, u.change_pct, u.pe, u.dy, u.roe, u.ptbv, u.mcap_m,
                               u.rsi14, u.sma20, u.sma50, u.trend, u.bars_count, u.earliest_date, u.latest_date, u.data_source,
-                              l.has_l2, l.smart_net_rm, l.active_buy_ratio, l.buy_count_xl, l.sell_count_xl,
+                              u.issued_shares, u.float_shares, u.free_float_pct, u.insider_pct, u.institution_pct, u.float_source,
+                              l.has_l2, l.smart_buy_shares, l.smart_sell_shares, l.smart_net_rm, l.active_buy_ratio, l.buy_count_xl, l.sell_count_xl,
                               l.churn, l.is_pure_buy, l.is_dump_trap, l.is_wash_trading, l.status AS l2_status
                        FROM klse_universe u
                        LEFT JOIN klse_l2_agg l ON u.symbol = l.symbol
@@ -588,40 +599,55 @@ async function screenTickers(url, env) {
         env.DB.prepare(listSql).bind(...params, limit, offset).all(),
       ]);
 
-      const results = (listRes?.results || []).map((r) => ({
-        symbol: r.symbol,
-        stockName: r.stock_name || r.symbol,
-        companyName: r.company_name || r.stock_name || r.symbol,
-        market: r.market || "MAIN",
-        sector: r.sector || "KLSE",
-        syariah: Number(r.syariah || 0),
-        as_of_date: r.latest_date || "",
-        close: Number(r.price || 0),
-        change_pct_1d: Number(r.change_pct || 0),
-        pe: Number(r.pe || 0),
-        dy: Number(r.dy || 0),
-        roe: Number(r.roe || 0),
-        ptbv: Number(r.ptbv || 0),
-        mcapM: Number(r.mcap_m || 0),
-        rsi14: r.rsi14 === null || r.rsi14 === undefined ? null : Number(r.rsi14),
-        sma20: r.sma20 === null || r.sma20 === undefined ? null : Number(r.sma20),
-        sma50: r.sma50 === null || r.sma50 === undefined ? null : Number(r.sma50),
-        trend: r.trend || "CONSOLIDATION",
-        barsCount: Number(r.bars_count || 0),
-        earliestDate: r.earliest_date || "",
-        latestDate: r.latest_date || "",
-        dataSource: r.data_source || "",
-        hasL2: Number(r.has_l2) === 1,
-        smartNetRm: Number(r.smart_net_rm || 0),
-        activeBuyRatio: Number(r.active_buy_ratio ?? 50),
-        buyCountXl: Number(r.buy_count_xl || 0),
-        sellCountXl: Number(r.sell_count_xl || 0),
-        churn: Number(r.churn || 0),
-        isPureBuy: Number(r.is_pure_buy) === 1,
-        isDumpTrap: Number(r.is_dump_trap) === 1,
-        isWashTrading: Number(r.is_wash_trading) === 1,
-        l2Status: r.l2_status || "無L2",
-      }));
+      const results = (listRes?.results || []).map((r) => {
+        const floatSh = r.float_shares ? Number(r.float_shares) : null;
+        const issuedSh = r.issued_shares ? Number(r.issued_shares) : null;
+        const netXlSh = Number(r.smart_buy_shares || 0) - Number(r.smart_sell_shares || 0);
+        const xlNetFloatPct = floatSh && floatSh > 0 && Number(r.has_l2) === 1
+          ? Math.round((netXlSh / floatSh) * 100000) / 1000
+          : null;
+        return {
+          symbol: r.symbol,
+          stockName: r.stock_name || r.symbol,
+          companyName: r.company_name || r.stock_name || r.symbol,
+          market: r.market || "MAIN",
+          sector: r.sector || "KLSE",
+          syariah: Number(r.syariah || 0),
+          as_of_date: r.latest_date || "",
+          close: Number(r.price || 0),
+          change_pct_1d: Number(r.change_pct || 0),
+          pe: Number(r.pe || 0),
+          dy: Number(r.dy || 0),
+          roe: Number(r.roe || 0),
+          ptbv: Number(r.ptbv || 0),
+          mcapM: Number(r.mcap_m || 0),
+          issuedSharesM: issuedSh ? Math.round((issuedSh / 1e6) * 100) / 100 : null,
+          floatSharesM: floatSh ? Math.round((floatSh / 1e6) * 100) / 100 : null,
+          freeFloatPct: r.free_float_pct !== null && r.free_float_pct !== undefined ? Number(r.free_float_pct) : null,
+          insiderPct: r.insider_pct !== null && r.insider_pct !== undefined ? Number(r.insider_pct) : null,
+          institutionPct: r.institution_pct !== null && r.institution_pct !== undefined ? Number(r.institution_pct) : null,
+          floatSource: r.float_source || null,
+          xlNetFloatPct,
+          rsi14: r.rsi14 === null || r.rsi14 === undefined ? null : Number(r.rsi14),
+          sma20: r.sma20 === null || r.sma20 === undefined ? null : Number(r.sma20),
+          sma50: r.sma50 === null || r.sma50 === undefined ? null : Number(r.sma50),
+          trend: r.trend || "CONSOLIDATION",
+          barsCount: Number(r.bars_count || 0),
+          earliestDate: r.earliest_date || "",
+          latestDate: r.latest_date || "",
+          dataSource: r.data_source || "",
+          hasL2: Number(r.has_l2) === 1,
+          smartNetRm: Number(r.smart_net_rm || 0),
+          activeBuyRatio: Number(r.active_buy_ratio ?? 50),
+          buyCountXl: Number(r.buy_count_xl || 0),
+          sellCountXl: Number(r.sell_count_xl || 0),
+          churn: Number(r.churn || 0),
+          isPureBuy: Number(r.is_pure_buy) === 1,
+          isDumpTrap: Number(r.is_dump_trap) === 1,
+          isWashTrading: Number(r.is_wash_trading) === 1,
+          l2Status: r.l2_status || "無L2",
+        };
+      });
 
       return {
         storageSource: "cloudflare_d1_universe",
@@ -849,6 +875,38 @@ export async function handleRequest(request, env = {}) {
       finalBundle.l2Source = "live_tradewizard";
       finalBundle.d1L2Fallback = d1L2 || null;
     }
+
+    const issuedShares = Number(finalBundle.profile?.issuedQuantity || universeMeta?.issuedShares || 0) || null;
+    const holders = Array.isArray(finalBundle.shareholders) ? finalBundle.shareholders : [];
+    const twTopPct = holders.reduce((acc, h) => acc + Number(h?.percentageValue || 0), 0);
+    let floatShares = universeMeta?.floatShares ? Number(universeMeta.floatShares) : null;
+    let floatSource = universeMeta?.floatSource || null;
+    if (!floatShares && issuedShares && holders.length > 0 && twTopPct > 0) {
+      floatShares = Math.round(issuedShares * (1 - Math.min(85, twTopPct) / 100));
+      floatSource = "live_tw_est";
+    }
+    const freeFloatPct = issuedShares && floatShares
+      ? Math.round(Math.min(100, Math.max(0, (floatShares / issuedShares) * 100)) * 100) / 100
+      : (universeMeta?.freeFloatPct ?? null);
+
+    const sm = finalBundle.smartMoney;
+    const xlNetShares = sm?.hasL2 ? Number(sm.smartBuyShares || 0) - Number(sm.smartSellShares || 0) : 0;
+    const dayVolShares = Array.isArray(sm?.rows)
+      ? sm.rows.reduce((acc, r) => acc + Number(r?.totalVol || 0), 0)
+      : 0;
+    finalBundle.floatMetrics = {
+      issuedShares,
+      floatShares,
+      freeFloatPct,
+      insiderPct: universeMeta?.insiderPct ?? null,
+      institutionPct: universeMeta?.institutionPct ?? null,
+      twTopHoldersSumPct: holders.length ? Math.round(twTopPct * 100) / 100 : null,
+      floatSource,
+      xlNetShares,
+      xlNetFloatPct: floatShares && sm?.hasL2 ? Math.round((xlNetShares / floatShares) * 100000) / 1000 : null,
+      dayTurnFloatPct: floatShares && dayVolShares > 0 ? Math.round((dayVolShares / floatShares) * 100000) / 1000 : null,
+    };
+
     return jsonResponse(finalBundle);
   }
 

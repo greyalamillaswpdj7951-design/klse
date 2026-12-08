@@ -731,6 +731,8 @@ export function renderDashboardHtml() {
         <input id="scrMinRoe" type="number" placeholder="ROE≥%" min="-50" max="200" step="1" style="width:72px" title="最小 ROE%" />
         <select id="scrSort" title="排序字段">
           <option value="smart_net">L2 净流↓</option>
+          <option value="xl_float_desc">净大单/流通盘%↓</option>
+          <option value="float_asc">小流通盘↑</option>
           <option value="buy_ratio_desc">主买比↓</option>
           <option value="rsi_asc">RSI↑ 超卖</option>
           <option value="dy_desc">股息 DY↓</option>
@@ -766,6 +768,7 @@ export function renderDashboardHtml() {
               <th>RSI14</th>
               <th>趋势</th>
               <th>PE / DY% / ROE%</th>
+              <th>流通盘 / 净流占%</th>
               <th>L2 主力</th>
               <th>主买% / 净流</th>
               <th>历史库</th>
@@ -820,6 +823,7 @@ export function renderDashboardHtml() {
 
       <div class="tw-tabs" id="twTabs">
         <button type="button" class="tw-tab active" data-tab="tabL2">L2 主力与分价筹码</button>
+        <button type="button" class="tw-tab" data-tab="tabHolders">大股东 &amp; 真实流通盘</button>
         <button type="button" class="tw-tab" data-tab="tabFin">近 8 季财报 (IS)</button>
         <button type="button" class="tw-tab" data-tab="tabQual">AI SWOT &amp; 护城河</button>
         <button type="button" class="tw-tab" data-tab="tabActions">官方企业行动</button>
@@ -856,6 +860,28 @@ export function renderDashboardHtml() {
               <div id="bsvChart" class="lwc-box" style="height:232px"></div>
             </div>
           </div>
+        </div>
+      </div>
+
+      <div id="tabHolders" class="tw-pane">
+        <div class="kpi-row" id="twFloatKpis" style="grid-template-columns:repeat(5, minmax(0, 1fr));margin-top:0;margin-bottom:10px"></div>
+        <div class="panel-head" style="margin-bottom:6px">
+          <span class="status-note" id="twFloatSourceNote">大股东结构明细 (TradeWizard + Yahoo 交叉校准流通股)</span>
+          <a id="klseExtLink" href="https://www.klsescreener.com" target="_blank" rel="noopener" style="color:var(--amber);font-family:var(--mono);font-size:0.74rem;text-decoration:none">KLSE Screener Sec 138 增减持公告 ↗</a>
+        </div>
+        <div class="table-wrap" style="margin-top:0;max-height:250px">
+          <table>
+            <thead>
+              <tr>
+                <th>股东名称</th>
+                <th>性质</th>
+                <th>持股数</th>
+                <th>占总股本 %</th>
+                <th>公告日期</th>
+              </tr>
+            </thead>
+            <tbody id="twHoldersBody"></tbody>
+          </table>
         </div>
       </div>
 
@@ -1687,14 +1713,18 @@ export function renderDashboardHtml() {
             ? "regime-RISK_ON"
             : "regime-NEUTRAL");
       }
+      const fm = bundle?.floatMetrics || {};
+      const floatTxt = fm.floatShares
+        ? " · 流通盘 " + fmtShares(fm.floatShares) + (fm.freeFloatPct != null ? " (" + fmtNum(fm.freeFloatPct, 1) + "%)" : "")
+        : "";
       metaNote.textContent =
-        "财报 " + (bundle?.quarterlyIncome?.length || 0) + " 季 · 企业行动 " + (bundle?.corporateActions?.length || 0) + " 条";
+        "财报 " + (bundle?.quarterlyIncome?.length || 0) + " 季 · 企业行动 " + (bundle?.corporateActions?.length || 0) + " 条" + floatTxt;
 
       const l2Kpis = [
         ["L2 机构净流", sm?.hasL2 ? "RM " + fmtNum((sm.smartNetRm || 0) / 10000, 1) + "万" : "--", (sm?.smartNetRm || 0) >= 0 ? "up" : "down"],
         ["主动买盘占比", sm?.hasL2 ? fmtNum(sm.activeBuyRatio, 1) + "%" : "--", (sm?.activeBuyRatio || 50) >= 50 ? "up" : "down"],
-        ["XL/XXL 买单笔", sm?.hasL2 ? String(sm.buyCountXl) : "--", "up"],
-        ["XL/XXL 卖单笔", sm?.hasL2 ? String(sm.sellCountXl) : "--", "down"],
+        ["净大单占流通盘", fm.xlNetFloatPct != null ? (fm.xlNetFloatPct >= 0 ? "+" : "") + fmtNum(fm.xlNetFloatPct, 3) + "%" : "--", (fm.xlNetFloatPct || 0) >= 0 ? "up" : "down"],
+        ["XL 买/卖单笔", sm?.hasL2 ? sm.buyCountXl + " / " + sm.sellCountXl : "--", ""],
         ["主力对倒率 Churn", sm?.hasL2 ? fmtNum((sm.churn || 0) * 100, 1) + "%" : "--", (sm?.churn || 0) >= 0.4 ? "down" : ""],
       ];
       document.getElementById("twL2Kpis").innerHTML = l2Kpis
@@ -1727,6 +1757,65 @@ export function renderDashboardHtml() {
       }
 
       drawBsvChart(bundle?.buySellStream || []);
+
+      // Tab Holders: Free Float & Substantial Shareholders
+      const symCode = bundle?.code || state.selectedSymbol || "";
+      const extLink = document.getElementById("klseExtLink");
+      if (extLink && symCode) {
+        extLink.href = "https://www.klsescreener.com/v2/stocks/view/" + encodeURIComponent(symCode);
+      }
+      const floatSrcEl = document.getElementById("twFloatSourceNote");
+      if (floatSrcEl) {
+        floatSrcEl.textContent =
+          "前15股东占比合计 " +
+          (fm.twTopHoldersSumPct != null ? fmtNum(fm.twTopHoldersSumPct, 1) + "%" : "--") +
+          (fm.floatSource ? " · 流通口径: " + fm.floatSource : "");
+      }
+      const floatKpis = [
+        ["总发行股本", fm.issuedShares ? fmtShares(fm.issuedShares) : "--", ""],
+        ["自由流通股 (Float)", fm.floatShares ? fmtShares(fm.floatShares) : "--", "up"],
+        ["流通盘比例", fm.freeFloatPct != null ? fmtNum(fm.freeFloatPct, 1) + "%" : "--", (fm.freeFloatPct || 100) <= 30 ? "warn" : ""],
+        ["内部人 / 机构%", (fm.insiderPct != null ? fmtNum(fm.insiderPct, 1) + "%" : "--") + " / " + (fm.institutionPct != null ? fmtNum(fm.institutionPct, 1) + "%" : "--"), ""],
+        ["今日换手占流通%", fm.dayTurnFloatPct != null ? fmtNum(fm.dayTurnFloatPct, 2) + "%" : "--", ""],
+      ];
+      const floatKpisEl = document.getElementById("twFloatKpis");
+      if (floatKpisEl) {
+        floatKpisEl.innerHTML = floatKpis
+          .map(([k, v, cls]) => \`
+            <div class="kpi">
+              <div class="kpi-label">\${k}</div>
+              <div class="kpi-val \${cls}">\${v}</div>
+            </div>
+          \`)
+          .join("");
+      }
+      const holdersBody = document.getElementById("twHoldersBody");
+      const shList = bundle?.shareholders || [];
+      if (holdersBody) {
+        if (!shList.length) {
+          holdersBody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:#8b949e">暂无大股东明细数据</td></tr>';
+        } else {
+          holdersBody.innerHTML = shList
+            .map((h) => {
+              const pType = h.peopleType || "Other";
+              const pBadge = pType === "Insider"
+                ? '<span class="mini-badge warn">Insider</span>'
+                : pType === "Institution"
+                ? '<span class="mini-badge up">Institution</span>'
+                : '<span style="color:var(--muted)">Substantial</span>';
+              return \`
+                <tr>
+                  <td>\${escHtml(h.name || "--")}</td>
+                  <td>\${pBadge}</td>
+                  <td>\${fmtShares(Number(h.holdingValue || 0))}</td>
+                  <td>\${h.percentageValue != null ? Number(h.percentageValue).toFixed(2) + "%" : "--"}</td>
+                  <td>\${escHtml(h.reportedDate || "--")}</td>
+                </tr>
+              \`;
+            })
+            .join("");
+        }
+      }
 
       // Tab 2: Quarterly Income Statement
       const finBody = document.getElementById("twFinBody");
@@ -2008,7 +2097,7 @@ export function renderDashboardHtml() {
           \`D1 全市场库 \${totalUni} 只 · 符合条件 \${matched} 只（展示前 \${rows.length} 只，点击任意行立即切图 + 20Y/30m 回测）\`;
 
         if (!rows.length) {
-          tbody.innerHTML = '<tr><td colspan="10" style="text-align:center;color:#8b949e">SQL 筛选无符合条件的标的，请放宽条件</td></tr>';
+          tbody.innerHTML = '<tr><td colspan="11" style="text-align:center;color:#8b949e">SQL 筛选无符合条件的标的，请放宽条件</td></tr>';
           return;
         }
         tbody.innerHTML = rows.map((r) => {
@@ -2022,6 +2111,8 @@ export function renderDashboardHtml() {
           const peStr = r.pe > 0 ? fmtNum(r.pe, 1) : "--";
           const dyStr = r.dy > 0 ? fmtNum(r.dy, 1) + "%" : "--";
           const roeStr = typeof r.roe === "number" && r.roe !== 0 ? fmtNum(r.roe, 1) + "%" : "--";
+          const floatStr = r.floatSharesM ? (fmtNum(r.floatSharesM, 0) + "M(" + fmtNum(r.freeFloatPct ?? 0, 0) + "%)") : "--";
+          const xlFloatStr = r.xlNetFloatPct != null ? ((r.xlNetFloatPct >= 0 ? "+" : "") + fmtNum(r.xlNetFloatPct, 2) + "%") : "--";
           return \`
             <tr class="scr-row" data-sym="\${escHtml(r.symbol)}">
               <td><strong>\${escHtml(r.symbol)}</strong> · \${escHtml(r.stockName || r.symbol)}\${syTag}</td>
@@ -2031,6 +2122,7 @@ export function renderDashboardHtml() {
               <td class="\${(r.rsi14 ?? 50) <= 35 ? "up" : (r.rsi14 ?? 50) >= 70 ? "down" : ""}">\${fmtNum(r.rsi14, 1)}</td>
               <td>\${escHtml(r.trend || "--")}</td>
               <td>\${peStr} / \${dyStr} / \${roeStr}</td>
+              <td>\${floatStr} / <span class="\${(r.xlNetFloatPct || 0) >= 0 ? "up" : "down"}">\${xlFloatStr}</span></td>
               <td><span class="mini-badge \${l2Cls}">\${l2Short}</span></td>
               <td class="\${r.smartNetRm >= 0 ? "up" : "down"}">\${buyPct} / \${netWan}</td>
               <td style="color:var(--muted)">\${escHtml(histTxt)}</td>

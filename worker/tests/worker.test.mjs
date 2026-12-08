@@ -202,6 +202,8 @@ test("Worker handleRequest reads from Cloudflare D1, filters screener, and saves
   assert.ok(html.includes("priceChart"));
   assert.ok(html.includes("equityChart"));
   assert.ok(html.includes("bsvChart"));
+  assert.ok(html.includes("tabHolders"));
+  assert.ok(html.includes("twFloatKpis"));
 
   const latestRes = await handleRequest(new Request("https://example.com/api/latest"), env);
   assert.equal(latestRes.status, 200);
@@ -288,23 +290,27 @@ function makeFullUniverseD1() {
   db.prepare(
     `INSERT INTO klse_universe (
        symbol, stock_name, company_name, market, sector, syariah, price, change_pct,
-       pe, dy, roe, mcap_m, rsi14, sma20, sma50, trend, bars_count, earliest_date, latest_date, data_source, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       pe, dy, roe, mcap_m, rsi14, sma20, sma50, trend, bars_count, earliest_date, latest_date, data_source,
+       issued_shares, float_shares, free_float_pct, insider_pct, institution_pct, float_source, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     "5102", "GCB", "Guan Chong Berhad", "MAIN", "Consumer Products", 1, 1.85, 2.21,
     9.4, 4.8, 16.5, 2180.0, 32.4, 1.80, 1.72, "UPTREND", tuplesDaily.length,
-    tuplesDaily[0][0], tuplesDaily[tuplesDaily.length - 1][0], "yfinance", now
+    tuplesDaily[0][0], tuplesDaily[tuplesDaily.length - 1][0], "yfinance",
+    2741485831, 728570000, 26.58, 74.0, 9.2, "yfinance", now
   );
 
   db.prepare(
     `INSERT INTO klse_universe (
        symbol, stock_name, company_name, market, sector, syariah, price, change_pct,
-       pe, dy, roe, mcap_m, rsi14, sma20, sma50, trend, bars_count, earliest_date, latest_date, data_source, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       pe, dy, roe, mcap_m, rsi14, sma20, sma50, trend, bars_count, earliest_date, latest_date, data_source,
+       issued_shares, float_shares, free_float_pct, insider_pct, institution_pct, float_source, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     "1155", "MAYBANK", "Malayan Banking Berhad", "MAIN", "Financial Services", 0, 10.18, 0.5,
     12.5, 5.9, 10.8, 122000.0, 62.0, 10.05, 9.95, "UPTREND", 240,
-    "2005-01-03", "2026-12-08", "yfinance", now
+    "2005-01-03", "2026-12-08", "yfinance",
+    12140850000, 4540000000, 37.39, 6.4, 56.2, "tw_sovereign_cal", now
   );
 
   db.prepare(
@@ -382,6 +388,9 @@ test("Full KLSE universe D1 screener filters by Syariah, valuation, RSI, and L2 
   assert.equal(pureJson.results[0].symbol, "5102");
   assert.equal(pureJson.results[0].isPureBuy, true);
   assert.equal(pureJson.results[0].syariah, 1);
+  assert.equal(pureJson.results[0].floatSharesM, 728.57);
+  assert.equal(pureJson.results[0].freeFloatPct, 26.58);
+  assert.ok(pureJson.results[0].xlNetFloatPct > 0);
 
   const resSearch = await handleRequest(
     new Request("https://example.com/api/klse/search?q=MAYB"),
@@ -400,6 +409,8 @@ test("Full KLSE universe D1 screener filters by Syariah, valuation, RSI, and L2 
   assert.equal(microJson.l2Source, "cloudflare_d1_l2");
   assert.equal(microJson.smartMoney.isPureBuy, true);
   assert.equal(microJson.universeMeta.stockName, "GCB");
+  assert.ok(microJson.floatMetrics.floatShares > 700000000);
+  assert.ok(microJson.floatMetrics.xlNetFloatPct > 0);
 });
 
 test("D1 gzip klse_history_20y (1d + 1w) and klse_history_30m decompress and run Worker backtests", async () => {

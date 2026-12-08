@@ -21,6 +21,8 @@ const bsvCache = new Map();
 const qualCache = new Map();
 const caCache = new Map();
 const finCache = new Map();
+const profileCache = new Map();
+const shareholdersCache = new Map();
 let tickerToShortNameMap = null;
 let lastCatalogFetch = 0;
 
@@ -276,7 +278,59 @@ export async function fetchCorporateActions(codeInput) {
 }
 
 /**
- * 獲取個股免費 AI 定性基本面 SWOT 與近 8 季損益財報
+ * 獲取個股發行總股本與產業檔案 (/v1/ticker.profile.get)
+ */
+export async function fetchTickerProfile(codeInput) {
+  const code = String(codeInput || "").trim().toUpperCase();
+  const now = Date.now();
+  const hit = profileCache.get(code);
+  if (hit && hit.expiresAt > now) return hit.data;
+
+  try {
+    const r = await fetch(
+      `https://s1.thetradewizard.com/v1/ticker.profile.get?input=${encodeURIComponent(
+        JSON.stringify({ ticker: code })
+      )}`,
+      { headers: TW_HEADERS, signal: AbortSignal.timeout(5500) }
+    );
+    if (!r.ok) return null;
+    const j = await r.json();
+    const d = j?.result?.data || null;
+    profileCache.set(code, { expiresAt: now + 6 * 3600_000, data: d });
+    return d;
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * 獲取前大股東 / 內部人 / 機構名單 (/v1/ticker.shareholders.get)
+ */
+export async function fetchShareholders(codeInput) {
+  const code = String(codeInput || "").trim().toUpperCase();
+  const now = Date.now();
+  const hit = shareholdersCache.get(code);
+  if (hit && hit.expiresAt > now) return hit.data;
+
+  try {
+    const r = await fetch(
+      `https://s1.thetradewizard.com/v1/ticker.shareholders.get?input=${encodeURIComponent(
+        JSON.stringify({ ticker: code })
+      )}`,
+      { headers: TW_HEADERS, signal: AbortSignal.timeout(5500) }
+    );
+    if (!r.ok) return [];
+    const j = await r.json();
+    const list = Array.isArray(j?.result?.data) ? j.result.data.slice(0, 20) : [];
+    shareholdersCache.set(code, { expiresAt: now + 6 * 3600_000, data: list });
+    return list;
+  } catch (_) {
+    return [];
+  }
+}
+
+/**
+ * 獲取個股免費 AI 定性基本面 SWOT、近 8 季損益財報及股東籌碼結構
  */
 export async function fetchStockFundamentalBundle(codeInput, currentPriceHint = 0) {
   const code = String(codeInput || "").trim().toUpperCase();
@@ -284,10 +338,12 @@ export async function fetchStockFundamentalBundle(codeInput, currentPriceHint = 
   const hitQ = qualCache.get(code);
   const hitF = finCache.get(code);
 
-  const [agg, bsvMap, actions, qual, quarters] = await Promise.all([
+  const [agg, bsvMap, actions, profile, shareholders, qual, quarters] = await Promise.all([
     fetchSmartMoneyAgg(code, currentPriceHint),
     fetchBuySellVolumeStream(code, 90),
     fetchCorporateActions(code),
+    fetchTickerProfile(code),
+    fetchShareholders(code),
     hitQ && hitQ.expiresAt > now
       ? Promise.resolve(hitQ.data)
       : fetch(
@@ -336,6 +392,8 @@ export async function fetchStockFundamentalBundle(codeInput, currentPriceHint = 
     smartMoney: agg,
     buySellStream,
     corporateActions: actions,
+    profile,
+    shareholders,
     aiQualitative: qual,
     quarterlyIncome: quarters,
   };

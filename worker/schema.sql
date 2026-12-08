@@ -63,6 +63,12 @@ CREATE TABLE IF NOT EXISTS klse_universe (
   earliest_date TEXT,
   latest_date TEXT,
   data_source TEXT,
+  issued_shares REAL,
+  float_shares REAL,
+  free_float_pct REAL,
+  insider_pct REAL,
+  institution_pct REAL,
+  float_source TEXT,
   updated_at TEXT NOT NULL
 );
 
