@@ -198,6 +198,10 @@ test("Worker handleRequest reads from Cloudflare D1, filters screener, and saves
   assert.ok(html.includes("存档到 D1"));
   assert.ok(html.includes("klseSearchInput"));
   assert.ok(html.includes("twPanel"));
+  assert.ok(html.includes("lightweight-charts"));
+  assert.ok(html.includes("priceChart"));
+  assert.ok(html.includes("equityChart"));
+  assert.ok(html.includes("bsvChart"));
 
   const latestRes = await handleRequest(new Request("https://example.com/api/latest"), env);
   assert.equal(latestRes.status, 200);

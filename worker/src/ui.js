@@ -13,6 +13,7 @@ export function renderDashboardHtml() {
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js';document.head.appendChild(s);"></script>
   <style>
     :root {
       color-scheme: dark;
@@ -381,11 +382,47 @@ export function renderDashboardHtml() {
       margin-right: 5px;
       background: currentColor;
     }
-    canvas {
+    .lwc-wrap {
+      position: relative;
+      width: 100%;
+      border-radius: 8px;
+      overflow: hidden;
+      background: #0e131a;
+      border: 1px solid rgba(255, 255, 255, 0.06);
+    }
+    .lwc-box {
       width: 100%;
       display: block;
-      border-radius: 8px;
-      background: #0e131a;
+    }
+    .lwc-ohlc {
+      position: absolute;
+      top: 8px;
+      left: 10px;
+      z-index: 6;
+      pointer-events: none;
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      color: #c9d1d9;
+      background: rgba(12, 16, 21, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      padding: 3px 8px;
+      border-radius: 5px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      max-width: calc(100% - 88px);
+    }
+    .lwc-empty {
+      position: absolute;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      color: var(--muted);
+      z-index: 5;
+      pointer-events: none;
     }
     .kpi-row {
       display: grid;
@@ -746,14 +783,18 @@ export function renderDashboardHtml() {
         <div class="panel-head">
           <h2 class="panel-title" id="chartTitle">价格与技术指标</h2>
           <div class="legend">
-            <span style="color:#e6edf3">Close</span>
+            <span style="color:#26a69a">Candles</span>
             <span style="color:#f0b90b">SMA20</span>
             <span style="color:#58a6ff">SMA50</span>
-            <span style="color:rgba(139,148,158,0.7)">Bollinger</span>
+            <span style="color:rgba(139,148,158,0.75)">Bollinger</span>
+            <button type="button" class="tf-btn" id="fitPriceBtn" title="缩放至全部已加载 K 线" style="padding:1px 7px;font-size:0.7rem">全景缩放</button>
           </div>
         </div>
         <div class="tf-strip" id="tfStrip" aria-label="K线周期切换"></div>
-        <canvas id="priceCanvas" height="300"></canvas>
+        <div class="lwc-wrap">
+          <div id="priceOhlcReadout" class="lwc-ohlc">K线加载中...</div>
+          <div id="priceChart" class="lwc-box" style="height:340px"></div>
+        </div>
         <div class="kpi-row" id="indicatorKpis"></div>
       </div>
 
@@ -810,7 +851,10 @@ export function renderDashboardHtml() {
               <span class="status-note">真实内外盘主动买盘流 (buy_sell_volume)</span>
               <span class="status-note" id="bsvCountNote">--</span>
             </div>
-            <canvas id="bsvCanvas" height="232"></canvas>
+            <div class="lwc-wrap">
+              <div id="bsvEmpty" class="lwc-empty">暂无 buy_sell_volume 历史序列（权证或指数无此流）</div>
+              <div id="bsvChart" class="lwc-box" style="height:232px"></div>
+            </div>
           </div>
         </div>
       </div>
@@ -943,7 +987,10 @@ export function renderDashboardHtml() {
           <span style="color:#8b949e">Buy & Hold</span>
         </div>
       </div>
-      <canvas id="equityCanvas" height="260"></canvas>
+      <div class="lwc-wrap">
+        <div id="equityReadout" class="lwc-ohlc">回测净值对比</div>
+        <div id="equityChart" class="lwc-box" style="height:260px"></div>
+      </div>
 
       <div class="kpi-row bt-kpis" id="btMetrics"></div>
 
@@ -1037,15 +1084,102 @@ export function renderDashboardHtml() {
       return (v >= 0 ? "+" : "") + v.toFixed(2) + "%";
     }
 
-    function setupCanvas(canvas, heightCss) {
-      const dpr = window.devicePixelRatio || 1;
-      const widthCss = canvas.clientWidth || 800;
-      canvas.width = Math.floor(widthCss * dpr);
-      canvas.height = Math.floor(heightCss * dpr);
-      const ctx = canvas.getContext("2d");
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, widthCss, heightCss);
-      return { ctx, w: widthCss, h: heightCss };
+    const lwcInstances = {
+      price: null,
+      equity: null,
+      bsv: null,
+    };
+
+    function toLwcTime(raw) {
+      const s = String(raw || "").trim();
+      if (!s) return null;
+      if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+      const m = s.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(?::(\d{2}))?/);
+      if (m) {
+        const sec = m[3] || "00";
+        const ms = Date.parse(m[1] + "T" + m[2] + ":" + sec + "Z");
+        if (Number.isFinite(ms)) return Math.floor(ms / 1000);
+      }
+      const ms = Date.parse(s);
+      return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
+    }
+
+    function fmtLwcTime(t) {
+      if (typeof t === "string") return t;
+      if (typeof t === "number" && Number.isFinite(t)) {
+        return new Date(t * 1000).toISOString().slice(0, 16).replace("T", " ");
+      }
+      if (t && typeof t === "object" && t.year) {
+        return t.year + "-" + String(t.month).padStart(2, "0") + "-" + String(t.day).padStart(2, "0");
+      }
+      return "--";
+    }
+
+    function cmpLwcTime(a, b) {
+      if (typeof a === "number" && typeof b === "number") return a - b;
+      return String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0;
+    }
+
+    function dedupeSortedSeries(rows) {
+      if (!rows.length) return [];
+      const byKey = new Map();
+      for (const r of rows) {
+        if (r && r.time !== null && r.time !== undefined) {
+          byKey.set(String(r.time), r);
+        }
+      }
+      return Array.from(byKey.values()).sort((a, b) => cmpLwcTime(a.time, b.time));
+    }
+
+    function createBaseLwcChart(containerId, heightPx, extraOpts = {}) {
+      if (typeof window.LightweightCharts === "undefined") return null;
+      const el = document.getElementById(containerId);
+      if (!el) return null;
+      const width = el.clientWidth || 720;
+      const chart = window.LightweightCharts.createChart(el, {
+        width,
+        height: heightPx,
+        layout: {
+          background: { type: "solid", color: "#0e131a" },
+          textColor: "#8b949e",
+          fontFamily: "'JetBrains Mono', ui-monospace, monospace",
+          fontSize: 11,
+        },
+        grid: {
+          vertLines: { color: "rgba(255, 255, 255, 0.04)" },
+          horzLines: { color: "rgba(255, 255, 255, 0.05)" },
+        },
+        crosshair: {
+          mode: window.LightweightCharts.CrosshairMode.Normal,
+          vertLine: { color: "rgba(240, 185, 11, 0.35)", labelBackgroundColor: "#19212c" },
+          horzLine: { color: "rgba(240, 185, 11, 0.35)", labelBackgroundColor: "#19212c" },
+        },
+        rightPriceScale: {
+          borderColor: "rgba(255, 255, 255, 0.10)",
+          scaleMargins: { top: 0.08, bottom: 0.08 },
+        },
+        timeScale: {
+          borderColor: "rgba(255, 255, 255, 0.10)",
+          timeVisible: true,
+          secondsVisible: false,
+          rightOffset: 4,
+        },
+        localization: {
+          timeFormatter: (t) => fmtLwcTime(t),
+        },
+        ...extraOpts,
+      });
+
+      if (typeof ResizeObserver !== "undefined") {
+        const ro = new ResizeObserver((entries) => {
+          for (const entry of entries) {
+            const w = Math.floor(entry.contentRect.width);
+            if (w > 40) chart.applyOptions({ width: w, height: heightPx });
+          }
+        });
+        ro.observe(el);
+      }
+      return chart;
     }
 
     function renderTfStrip() {
@@ -1061,142 +1195,259 @@ export function renderDashboardHtml() {
       }
     }
 
+    function updatePriceReadout(bar) {
+      const el = document.getElementById("priceOhlcReadout");
+      if (!el || !bar) return;
+      const chgCls = bar.close >= bar.open ? "up" : "down";
+      const rsiTxt = bar.rsi14 != null ? " · RSI " + fmtNum(bar.rsi14, 1) : "";
+      const smaTxt = bar.sma20 != null ? " · SMA20 " + fmtPrice(bar.sma20) : "";
+      el.innerHTML =
+        \`<span>\${bar.labelTime}</span>\` +
+        \`<span>O <strong class="\${chgCls}">\${fmtPrice(bar.open)}</strong></span>\` +
+        \`<span>H <strong class="\${chgCls}">\${fmtPrice(bar.high)}</strong></span>\` +
+        \`<span>L <strong class="\${chgCls}">\${fmtPrice(bar.low)}</strong></span>\` +
+        \`<span>C <strong class="\${chgCls}">\${fmtPrice(bar.close)}</strong></span>\` +
+        \`<span>Vol \${fmtShares(bar.volume)}\${smaTxt}\${rsiTxt}</span>\`;
+    }
+
     function drawPriceChart(tickerData) {
-      const canvas = document.getElementById("priceCanvas");
-      const { ctx, w, h } = setupCanvas(canvas, 300);
-      const bars = (tickerData.bars || []).slice(-140);
+      const bars = tickerData?.bars || [];
       if (!bars.length) return;
 
-      const pad = { top: 18, right: 64, bottom: 26, left: 14 };
-      const cw = w - pad.left - pad.right;
-      const ch = h - pad.top - pad.bottom;
+      if (!lwcInstances.price) {
+        const chart = createBaseLwcChart("priceChart", 340, {
+          rightPriceScale: {
+            borderColor: "rgba(255, 255, 255, 0.10)",
+            scaleMargins: { top: 0.10, bottom: 0.24 },
+          },
+        });
+        if (!chart) return;
+        const candles = chart.addCandlestickSeries({
+          upColor: "#26a69a",
+          downColor: "#ef5350",
+          borderUpColor: "#26a69a",
+          borderDownColor: "#ef5350",
+          wickUpColor: "#26a69a",
+          wickDownColor: "#ef5350",
+        });
+        const volume = chart.addHistogramSeries({
+          priceFormat: { type: "volume" },
+          priceScaleId: "",
+        });
+        volume.priceScale().applyOptions({ scaleMargins: { top: 0.80, bottom: 0 } });
+        const sma20 = chart.addLineSeries({ color: "#f0b90b", lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false });
+        const sma50 = chart.addLineSeries({ color: "#58a6ff", lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false });
+        const bbUpper = chart.addLineSeries({ color: "rgba(139,148,158,0.5)", lineWidth: 1, lineStyle: 2, priceLineVisible: false, lastValueVisible: false });
+        const bbLower = chart.addLineSeries({ color: "rgba(139,148,158,0.5)", lineWidth: 1, lineStyle: 2, priceLineVisible: false, lastValueVisible: false });
 
-      const vals = [];
+        lwcInstances.price = { chart, candles, volume, sma20, sma50, bbUpper, bbLower, barLookup: new Map() };
+
+        chart.subscribeCrosshairMove((param) => {
+          if (!param || !param.time) {
+            const lastBar = lwcInstances.price?.latestBar;
+            if (lastBar) updatePriceReadout(lastBar);
+            return;
+          }
+          const rec = lwcInstances.price?.barLookup?.get(String(param.time));
+          if (rec) updatePriceReadout(rec);
+        });
+      }
+
+      const inst = lwcInstances.price;
+      const lastClose = Number(bars[bars.length - 1]?.close || 1);
+      const pFmt = lastClose < 1
+        ? { type: "price", precision: 3, minMove: 0.005 }
+        : lastClose < 10
+        ? { type: "price", precision: 3, minMove: 0.001 }
+        : { type: "price", precision: 2, minMove: 0.01 };
+      inst.candles.applyOptions({ priceFormat: pFmt });
+
+      const cRows = [];
+      const vRows = [];
+      const s20Rows = [];
+      const s50Rows = [];
+      const bbuRows = [];
+      const bblRows = [];
+      const lookup = new Map();
+
       for (const b of bars) {
-        vals.push(b.low, b.high);
-        if (b.bbUpper) vals.push(b.bbUpper);
-        if (b.bbLower) vals.push(b.bbLower);
-      }
-      const minV = Math.min(...vals) * 0.992;
-      const maxV = Math.max(...vals) * 1.008;
-      const span = Math.max(1e-6, maxV - minV);
-      const xOf = (i) => pad.left + (i / Math.max(1, bars.length - 1)) * cw;
-      const yOf = (v) => pad.top + (1 - (v - minV) / span) * ch;
+        const rawT = b.time || b.date;
+        const t = toLwcTime(rawT);
+        if (t === null || !Number.isFinite(Number(b.close))) continue;
+        const o = Number(b.open ?? b.close);
+        const h = Number(b.high ?? b.close);
+        const l = Number(b.low ?? b.close);
+        const c = Number(b.close);
+        const v = Number(b.volume || 0);
 
-      ctx.strokeStyle = "rgba(255,255,255,0.06)";
-      ctx.fillStyle = "#8b949e";
-      ctx.font = "11px JetBrains Mono, monospace";
-      ctx.lineWidth = 1;
-      for (let g = 0; g <= 4; g++) {
-        const y = pad.top + (g / 4) * ch;
-        const val = maxV - (g / 4) * span;
-        ctx.beginPath();
-        ctx.moveTo(pad.left, y);
-        ctx.lineTo(w - pad.right, y);
-        ctx.stroke();
-        ctx.fillText(fmtPrice(val), w - pad.right + 8, y + 4);
-      }
+        cRows.push({ time: t, open: o, high: h, low: l, close: c });
+        vRows.push({
+          time: t,
+          value: v,
+          color: c >= o ? "rgba(38, 166, 154, 0.38)" : "rgba(239, 83, 80, 0.38)",
+        });
+        if (b.sma20 != null) s20Rows.push({ time: t, value: Number(b.sma20) });
+        if (b.sma50 != null) s50Rows.push({ time: t, value: Number(b.sma50) });
+        if (b.bbUpper != null) bbuRows.push({ time: t, value: Number(b.bbUpper) });
+        if (b.bbLower != null) bblRows.push({ time: t, value: Number(b.bbLower) });
 
-      ctx.beginPath();
-      let started = false;
-      for (let i = 0; i < bars.length; i++) {
-        if (bars[i].bbUpper == null) continue;
-        const x = xOf(i), y = yOf(bars[i].bbUpper);
-        if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
-      }
-      for (let i = bars.length - 1; i >= 0; i--) {
-        if (bars[i].bbLower == null) continue;
-        ctx.lineTo(xOf(i), yOf(bars[i].bbLower));
-      }
-      ctx.closePath();
-      ctx.fillStyle = "rgba(139,148,158,0.08)";
-      ctx.fill();
-
-      function drawLine(getter, color, width = 1.6) {
-        ctx.beginPath();
-        ctx.strokeStyle = color;
-        ctx.lineWidth = width;
-        let on = false;
-        for (let i = 0; i < bars.length; i++) {
-          const v = getter(bars[i]);
-          if (v == null) continue;
-          const x = xOf(i), y = yOf(v);
-          if (!on) { ctx.moveTo(x, y); on = true; } else ctx.lineTo(x, y);
-        }
-        ctx.stroke();
+        lookup.set(String(t), {
+          labelTime: String(rawT),
+          open: o,
+          high: h,
+          low: l,
+          close: c,
+          volume: v,
+          sma20: b.sma20,
+          rsi14: b.rsi14,
+        });
       }
 
-      drawLine((b) => b.sma50, "#58a6ff", 1.4);
-      drawLine((b) => b.sma20, "#f0b90b", 1.5);
-      drawLine((b) => b.close, "#e6edf3", 2.0);
+      const candleData = dedupeSortedSeries(cRows);
+      inst.candles.setData(candleData);
+      inst.volume.setData(dedupeSortedSeries(vRows));
+      inst.sma20.setData(dedupeSortedSeries(s20Rows));
+      inst.sma50.setData(dedupeSortedSeries(s50Rows));
+      inst.bbUpper.setData(dedupeSortedSeries(bbuRows));
+      inst.bbLower.setData(dedupeSortedSeries(bblRows));
+      inst.candles.setMarkers([]);
+      inst.barLookup = lookup;
+      inst.validTimes = new Set(candleData.map((d) => String(d.time)));
+      inst.latestBar = candleData.length ? lookup.get(String(candleData[candleData.length - 1].time)) : null;
+      if (inst.latestBar) updatePriceReadout(inst.latestBar);
 
-      ctx.fillStyle = "#8b949e";
-      const ticks = [0, Math.floor(bars.length / 2), bars.length - 1];
-      for (const idx of ticks) {
-        const lbl = String(bars[idx].date || bars[idx].time || "");
-        const x = Math.min(w - pad.right - lbl.length * 6.5, Math.max(pad.left, xOf(idx) - 30));
-        ctx.fillText(lbl, x, h - 7);
+      const tf = tickerData?.timeframe || state.selectedTf;
+      const isIntra = ["1m", "5m", "15m", "30m", "1h", "4h"].includes(tf);
+      inst.chart.timeScale().applyOptions({ timeVisible: isIntra, secondsVisible: false });
+
+      if (candleData.length > 220) {
+        inst.chart.timeScale().setVisibleLogicalRange({
+          from: candleData.length - 180,
+          to: candleData.length + 3,
+        });
+      } else {
+        inst.chart.timeScale().fitContent();
       }
     }
 
+    function setBacktestTradeMarkers(trades, openPosition) {
+      const inst = lwcInstances.price;
+      if (!inst || !inst.candles || !inst.validTimes) return;
+      const markers = [];
+      const recentTrades = (trades || []).slice(-60);
+      for (const tr of recentTrades) {
+        const tIn = toLwcTime(tr.entryDate);
+        if (tIn !== null && inst.validTimes.has(String(tIn))) {
+          markers.push({
+            time: tIn,
+            position: "belowBar",
+            color: "#26a69a",
+            shape: "arrowUp",
+            text: "B " + fmtPrice(tr.entryPrice),
+          });
+        }
+        const tOut = toLwcTime(tr.exitDate);
+        if (tOut !== null && inst.validTimes.has(String(tOut))) {
+          markers.push({
+            time: tOut,
+            position: "aboveBar",
+            color: tr.pnl >= 0 ? "#f0b90b" : "#ef5350",
+            shape: "arrowDown",
+            text: "S " + fmtPct(tr.returnPct),
+          });
+        }
+      }
+      if (openPosition && openPosition.entryDate) {
+        const tOpen = toLwcTime(openPosition.entryDate);
+        if (tOpen !== null && inst.validTimes.has(String(tOpen))) {
+          markers.push({
+            time: tOpen,
+            position: "belowBar",
+            color: "#58a6ff",
+            shape: "arrowUp",
+            text: "HOLD",
+          });
+        }
+      }
+      markers.sort((a, b) => cmpLwcTime(a.time, b.time));
+      inst.candles.setMarkers(markers);
+    }
+
+    function updateEquityReadout(pt) {
+      const el = document.getElementById("equityReadout");
+      if (!el || !pt) return;
+      const diffCls = pt.equity >= pt.benchmark ? "up" : "down";
+      el.innerHTML =
+        \`<span>\${pt.labelTime}</span>\` +
+        \`<span>策略净值 <strong class="\${diffCls}">RM \${fmtNum(pt.equity)}</strong></span>\` +
+        \`<span>买入持有 <strong>RM \${fmtNum(pt.benchmark)}</strong></span>\`;
+    }
+
     function drawEquityChart(curve) {
-      const canvas = document.getElementById("equityCanvas");
-      const { ctx, w, h } = setupCanvas(canvas, 260);
       if (!curve || !curve.length) return;
+      if (!lwcInstances.equity) {
+        const chart = createBaseLwcChart("equityChart", 260, {
+          rightPriceScale: {
+            borderColor: "rgba(255, 255, 255, 0.10)",
+            scaleMargins: { top: 0.12, bottom: 0.08 },
+          },
+        });
+        if (!chart) return;
+        const equity = chart.addAreaSeries({
+          lineColor: "#26a69a",
+          topColor: "rgba(38, 166, 154, 0.30)",
+          bottomColor: "rgba(38, 166, 154, 0.02)",
+          lineWidth: 2,
+          priceFormat: { type: "price", precision: 2, minMove: 0.01 },
+        });
+        const benchmark = chart.addLineSeries({
+          color: "#8b949e",
+          lineWidth: 1.5,
+          lineStyle: 2,
+          priceLineVisible: false,
+          priceFormat: { type: "price", precision: 2, minMove: 0.01 },
+        });
+        lwcInstances.equity = { chart, equity, benchmark, lookup: new Map() };
 
-      const pad = { top: 16, right: 78, bottom: 26, left: 14 };
-      const cw = w - pad.left - pad.right;
-      const ch = h - pad.top - pad.bottom;
-
-      const vals = curve.flatMap((p) => [p.equity, p.benchmark]);
-      const minV = Math.min(...vals) * 0.985;
-      const maxV = Math.max(...vals) * 1.015;
-      const span = Math.max(1e-6, maxV - minV);
-      const xOf = (i) => pad.left + (i / Math.max(1, curve.length - 1)) * cw;
-      const yOf = (v) => pad.top + (1 - (v - minV) / span) * ch;
-
-      ctx.strokeStyle = "rgba(255,255,255,0.06)";
-      ctx.fillStyle = "#8b949e";
-      ctx.font = "11px JetBrains Mono, monospace";
-      for (let g = 0; g <= 4; g++) {
-        const y = pad.top + (g / 4) * ch;
-        const val = maxV - (g / 4) * span;
-        ctx.beginPath();
-        ctx.moveTo(pad.left, y);
-        ctx.lineTo(w - pad.right, y);
-        ctx.stroke();
-        ctx.fillText("RM " + Math.round(val), w - pad.right + 6, y + 4);
+        chart.subscribeCrosshairMove((param) => {
+          if (!param || !param.time) {
+            const lastPt = lwcInstances.equity?.latestPt;
+            if (lastPt) updateEquityReadout(lastPt);
+            return;
+          }
+          const rec = lwcInstances.equity?.lookup?.get(String(param.time));
+          if (rec) updateEquityReadout(rec);
+        });
       }
 
-      ctx.save();
-      ctx.setLineDash([5, 4]);
-      ctx.beginPath();
-      ctx.strokeStyle = "#8b949e";
-      ctx.lineWidth = 1.5;
-      curve.forEach((p, i) => {
-        const x = xOf(i), y = yOf(p.benchmark);
-        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      const inst = lwcInstances.equity;
+      const outperform = curve[curve.length - 1].equity >= curve[0].equity;
+      inst.equity.applyOptions({
+        lineColor: outperform ? "#26a69a" : "#ef5350",
+        topColor: outperform ? "rgba(38, 166, 154, 0.30)" : "rgba(239, 83, 80, 0.28)",
+        bottomColor: outperform ? "rgba(38, 166, 154, 0.02)" : "rgba(239, 83, 80, 0.02)",
       });
-      ctx.stroke();
-      ctx.restore();
 
-      const finalOutperform = curve[curve.length - 1].equity >= curve[0].equity;
-      ctx.beginPath();
-      ctx.strokeStyle = finalOutperform ? "#26a69a" : "#ef5350";
-      ctx.lineWidth = 2.2;
-      curve.forEach((p, i) => {
-        const x = xOf(i), y = yOf(p.equity);
-        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-      });
-      ctx.stroke();
-
-      ctx.fillStyle = "#8b949e";
-      const ticks = [0, Math.floor(curve.length / 2), curve.length - 1];
-      for (const idx of ticks) {
-        const lbl = String(curve[idx].date || "");
-        const x = Math.min(w - pad.right - lbl.length * 6.5, Math.max(pad.left, xOf(idx) - 30));
-        ctx.fillText(lbl, x, h - 7);
+      const eqRows = [];
+      const bmRows = [];
+      const lookup = new Map();
+      for (const p of curve) {
+        const rawT = p.date;
+        const t = toLwcTime(rawT);
+        if (t === null) continue;
+        const eq = Number(p.equity);
+        const bm = Number(p.benchmark);
+        eqRows.push({ time: t, value: eq });
+        bmRows.push({ time: t, value: bm });
+        lookup.set(String(t), { labelTime: String(rawT), equity: eq, benchmark: bm });
       }
+      const eqData = dedupeSortedSeries(eqRows);
+      inst.equity.setData(eqData);
+      inst.benchmark.setData(dedupeSortedSeries(bmRows));
+      inst.lookup = lookup;
+      inst.latestPt = eqData.length ? lookup.get(String(eqData[eqData.length - 1].time)) : null;
+      if (inst.latestPt) updateEquityReadout(inst.latestPt);
+      inst.chart.timeScale().fitContent();
     }
 
     function renderTickerStrip() {
@@ -1336,12 +1587,12 @@ export function renderDashboardHtml() {
       const labelMap = Object.fromEntries(TIMEFRAMES);
       const shortName = data.summary?.stockName && data.summary.stockName !== sym ? \` (\${data.summary.stockName})\` : "";
       const tfLabel = labelMap[tf] || tf;
-      const barCount = Math.min(140, (data.bars || []).length);
+      const barCount = (data.bars || []).length;
       const arch = data.archiveInfo
         ? \` · 库 \${data.archiveInfo.totalBars}根 (\${data.archiveInfo.earliest}~\${data.archiveInfo.latest})\`
         : "";
       document.getElementById("chartTitle").textContent =
-        \`\${sym}\${shortName} · \${tfLabel} 近\${barCount}根\${arch} (\${data.summary?.source || data.storageSource})\`;
+        \`\${sym}\${shortName} · \${tfLabel} 已载\${barCount}根\${arch} (\${data.summary?.source || data.storageSource})\`;
       drawPriceChart(data);
       renderIndicatorKpis(data.summary);
       loadTradeWizardMicro(sym, data.summary?.close || 0);
@@ -1361,53 +1612,62 @@ export function renderDashboardHtml() {
     }
 
     function drawBsvChart(stream) {
-      const canvas = document.getElementById("bsvCanvas");
-      if (!canvas) return;
-      const { ctx, w, h } = setupCanvas(canvas, 232);
-      const list = (stream || []).slice(-45);
-      document.getElementById("bsvCountNote").textContent = list.length ? list.length + " 交易日" : "暂无流数据";
+      const emptyEl = document.getElementById("bsvEmpty");
+      const countNote = document.getElementById("bsvCountNote");
+      const list = (stream || []).slice(-60);
+      if (countNote) countNote.textContent = list.length ? list.length + " 交易日" : "暂无流数据";
       if (!list.length) {
-        ctx.fillStyle = "#8b949e";
-        ctx.font = "12px JetBrains Mono, monospace";
-        ctx.fillText("暂无 buy_sell_volume 历史序列（权证或指数无此流）", 16, h / 2);
+        if (emptyEl) emptyEl.style.display = "flex";
+        if (lwcInstances.bsv?.hist) lwcInstances.bsv.hist.setData([]);
         return;
       }
+      if (emptyEl) emptyEl.style.display = "none";
 
-      const pad = { top: 14, right: 44, bottom: 24, left: 10 };
-      const cw = w - pad.left - pad.right;
-      const ch = h - pad.top - pad.bottom;
-      const midY = pad.top + ch / 2;
-
-      ctx.strokeStyle = "rgba(255,255,255,0.08)";
-      ctx.setLineDash([4, 3]);
-      ctx.beginPath();
-      ctx.moveTo(pad.left, midY);
-      ctx.lineTo(w - pad.right, midY);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      ctx.fillStyle = "#8b949e";
-      ctx.font = "10px JetBrains Mono, monospace";
-      ctx.fillText("100%", w - pad.right + 4, pad.top + 8);
-      ctx.fillText("50%", w - pad.right + 4, midY + 4);
-      ctx.fillText("0%", w - pad.right + 4, h - pad.bottom);
-
-      const barW = Math.max(2, cw / list.length - 2);
-      for (let i = 0; i < list.length; i++) {
-        const pt = list[i];
-        const x = pad.left + (i / list.length) * cw;
-        const pct = Math.max(0, Math.min(100, Number(pt.buyPct ?? 50)));
-        const barH = (pct / 100) * ch;
-        const y = pad.top + (ch - barH);
-        ctx.fillStyle = pct >= 52 ? "rgba(38,166,154,0.85)" : pct <= 48 ? "rgba(239,83,80,0.85)" : "rgba(240,185,11,0.75)";
-        ctx.fillRect(x, y, barW, barH);
+      if (!lwcInstances.bsv) {
+        const chart = createBaseLwcChart("bsvChart", 232, {
+          rightPriceScale: {
+            borderColor: "rgba(255, 255, 255, 0.10)",
+            scaleMargins: { top: 0.08, bottom: 0.04 },
+          },
+          timeScale: {
+            borderColor: "rgba(255, 255, 255, 0.10)",
+            timeVisible: false,
+            rightOffset: 2,
+          },
+        });
+        if (!chart) return;
+        const hist = chart.addHistogramSeries({
+          priceFormat: {
+            type: "custom",
+            formatter: (p) => Number(p).toFixed(0) + "%",
+          },
+          base: 0,
+        });
+        hist.createPriceLine({
+          price: 50,
+          color: "rgba(255, 255, 255, 0.25)",
+          lineWidth: 1,
+          lineStyle: 2,
+          axisLabelVisible: true,
+          title: "50%",
+        });
+        lwcInstances.bsv = { chart, hist };
       }
 
-      ctx.fillStyle = "#8b949e";
-      const firstLbl = list[0].date;
-      const lastLbl = list[list.length - 1].date;
-      ctx.fillText(firstLbl, pad.left, h - 6);
-      ctx.fillText(lastLbl, Math.max(pad.left + 70, w - pad.right - lastLbl.length * 6.5), h - 6);
+      const inst = lwcInstances.bsv;
+      const rows = [];
+      for (const pt of list) {
+        const t = toLwcTime(pt.date);
+        if (t === null) continue;
+        const pct = Math.max(0, Math.min(100, Number(pt.buyPct ?? 50)));
+        rows.push({
+          time: t,
+          value: pct,
+          color: pct >= 52 ? "rgba(38,166,154,0.85)" : pct <= 48 ? "rgba(239,83,80,0.85)" : "rgba(240,185,11,0.78)",
+        });
+      }
+      inst.hist.setData(dedupeSortedSeries(rows));
+      inst.chart.timeScale().fitContent();
     }
 
     function renderTradeWizardPanel(bundle) {
@@ -1653,6 +1913,7 @@ export function renderDashboardHtml() {
         if (!res.ok) throw new Error(data.error || "Backtest failed");
 
         drawEquityChart(data.equityCurve);
+        setBacktestTradeMarkers(data.trades, data.openPosition);
         const m = data.metrics;
         const metricCards = [
           ["期末净值", "RM " + fmtNum(m.finalEquity), m.totalReturnPct >= 0 ? "up" : "down"],
@@ -1925,10 +2186,17 @@ export function renderDashboardHtml() {
     document.getElementById("btCountback").addEventListener("change", () => selectSymbol(state.selectedSymbol, state.selectedTf));
     document.getElementById("runBtBtn").addEventListener("click", () => executeBacktest(false));
     document.getElementById("saveBtBtn").addEventListener("click", () => executeBacktest(true));
+    document.getElementById("fitPriceBtn")?.addEventListener("click", () => {
+      lwcInstances.price?.chart?.timeScale().fitContent();
+    });
     window.addEventListener("resize", () => {
-      if (state.lastTickerData) drawPriceChart(state.lastTickerData);
-      const md = state.microCache[state.selectedSymbol];
-      if (md) drawBsvChart(md.buySellStream || []);
+      for (const [key, cid] of [["price", "priceChart"], ["equity", "equityChart"], ["bsv", "bsvChart"]]) {
+        const inst = lwcInstances[key];
+        const el = document.getElementById(cid);
+        if (inst?.chart && el && el.clientWidth > 40) {
+          inst.chart.applyOptions({ width: el.clientWidth });
+        }
+      }
     });
 
     toggleStrategyInputs();
