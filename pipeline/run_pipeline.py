@@ -111,13 +111,12 @@ def _fetch_pickastock_news(sym: str) -> list[str]:
             return []
         j = r.json()
         out = []
-        for arr in (j.get("chineseNews") or [], j.get("englishNews") or []):
-            for it in arr[:2]:
-                t = str(it.get("Title") or it.get("title") or "").strip()
-                d = str(it.get("NewsDate") or it.get("Date") or "")[:10]
-                if t:
-                    out.append(f"[{d}] {t}")
-        return out[:3]
+        for it in (j.get("items") or [])[:3]:
+            t = str(it.get("Title") or "").strip()
+            d = str(it.get("NewsDate") or "").strip()
+            if t:
+                out.append(f"[{d}] {t}")
+        return out
     except Exception:
         return []
 

@@ -348,17 +348,17 @@ export async function fetchPickastockNews(codeInput) {
     });
     if (!r.ok) return [];
     const j = await r.json();
-    const mapItems = (arr, lang) =>
-      (Array.isArray(arr) ? arr : []).slice(0, 4).map((it) => ({
-        lang,
-        title: String(it.Title || it.title || "").trim(),
-        date: String(it.NewsDate || it.Date || "").slice(0, 10),
-        source: String(it.Source || it.Media || "Pickastock").trim(),
-        url: String(it.NewsUrl || it.Url || "").trim(),
-      }));
-    const items = [...mapItems(j?.chineseNews, "中文"), ...mapItems(j?.englishNews, "EN")]
-      .filter((x) => x.title)
-      .slice(0, 6);
+    const rawItems = Array.isArray(j?.items) ? j.items : [];
+    const items = rawItems
+      .slice(0, 6)
+      .map((it) => ({
+        lang: Number(it.Language) === 1 ? "中文" : "EN",
+        title: String(it.Title || "").trim(),
+        date: String(it.NewsDate || "").trim(),
+        source: String(it.AuthorName || "Pickastock").trim(),
+        url: String(it.SourceUrl || "").trim(),
+      }))
+      .filter((x) => x.title);
     newsCache.set(code, { expiresAt: now + 30 * 60_000, data: items });
     return items;
   } catch {
