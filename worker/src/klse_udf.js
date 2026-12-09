@@ -178,13 +178,19 @@ async function ensureKlseSession(symbol = "5102", force = false) {
 /**
  * 向 KLSE Screener UDF 拉取指定代碼與解析度的 K 線序列
  */
+function resolveUdfSymbol(symbolInput) {
+  const s = String(symbolInput || "").trim().toUpperCase();
+  if (s === "FBMKLCI" || s === "KLCI" || s === "KLSE") return "0200I";
+  return s;
+}
+
 export async function fetchUdfBars(
   symbolInput,
   timeframe = "1d",
   countback = 500,
   timeoutMs = 6500
 ) {
-  const symbol = String(symbolInput || "").trim().toUpperCase();
+  const symbol = resolveUdfSymbol(symbolInput);
   if (!SYMBOL_RE.test(symbol)) {
     throw new Error(`非法馬股或權證代碼: ${symbol}`);
   }
@@ -272,7 +278,7 @@ export async function fetchUdfBars(
  * 查詢 UDF 標的元數據 (支援馬股權證、優先股 ICPS、ETF 等)
  */
 export async function fetchUdfSymbolMeta(symbolInput) {
-  const symbol = String(symbolInput || "").trim().toUpperCase();
+  const symbol = resolveUdfSymbol(symbolInput);
   if (!SYMBOL_RE.test(symbol)) return null;
   const now = Date.now();
   const hit = symbolMetaCache.get(symbol);
@@ -780,7 +786,7 @@ export async function mergeRaw30mWithLiveUdf(rawBars, symbol) {
     return { bars: [], liveMerged: false };
   }
   try {
-    const tail = await fetchUdfBars(symbol, "30m", 120, 400);
+    const tail = await fetchUdfBars(symbol, "30m", 120, 2500);
     if (!tail || tail.length === 0) return { bars: rawBars, liveMerged: false };
 
     const merged = rawBars.slice();

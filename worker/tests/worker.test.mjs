@@ -377,7 +377,7 @@ test("Full KLSE universe D1 screener filters by Syariah, valuation, RSI, and L2 
   const env = { DB: makeFullUniverseD1() };
 
   const resPure = await handleRequest(
-    new Request("https://example.com/api/screener?syariah=1&l2=PURE_BUY&minDy=4&maxRsi=35&sort=smart_net"),
+    new Request("https://example.com/api/screener?syariah=1&l2=PURE_BUY&minDy=4&maxRsi=35&minPrice=0.20&maxFloatPct=30&sort=xl_float_desc"),
     env
   );
   assert.equal(resPure.status, 200);
@@ -391,6 +391,14 @@ test("Full KLSE universe D1 screener filters by Syariah, valuation, RSI, and L2 
   assert.equal(pureJson.results[0].floatSharesM, 728.57);
   assert.equal(pureJson.results[0].freeFloatPct, 26.58);
   assert.ok(pureJson.results[0].xlNetFloatPct > 0);
+
+  const resPriceCut = await handleRequest(
+    new Request("https://example.com/api/screener?minPrice=5.0&maxFloatPct=30"),
+    env
+  );
+  assert.equal(resPriceCut.status, 200);
+  const cutJson = await resPriceCut.json();
+  assert.equal(cutJson.matchedCount, 0);
 
   const resSearch = await handleRequest(
     new Request("https://example.com/api/klse/search?q=MAYB"),

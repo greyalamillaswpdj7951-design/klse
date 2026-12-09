@@ -505,7 +505,7 @@ export function renderDashboardHtml() {
 
     .backtest-controls {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(176px, 1fr));
       gap: 10px;
       margin-bottom: 14px;
       align-items: end;
@@ -725,6 +725,8 @@ export function renderDashboardHtml() {
           <option value="DUMP_TRAP">🚨 诱多出货避雷</option>
           <option value="WASH">⚠️ 对倒异动</option>
         </select>
+        <input id="scrMinPrice" type="number" placeholder="价≥RM" min="0" max="200" step="0.05" style="width:68px" title="最小股价 RM (建议 ≥0.20 避开仙股跳空)" />
+        <input id="scrMaxFloatPct" type="number" placeholder="流通≤%" min="1" max="100" step="5" style="width:74px" title="最大自由流通盘占比 %" />
         <input id="scrMaxRsi" type="number" value="100" min="5" max="100" style="width:66px" title="最大 RSI14 (100=不限)" />
         <input id="scrMaxPe" type="number" placeholder="PE≤" min="1" max="500" style="width:66px" title="最大本益比 PE" />
         <input id="scrMinDy" type="number" placeholder="DY≥%" min="0" max="50" step="0.5" style="width:68px" title="最小股息率 DY%" />
@@ -746,6 +748,7 @@ export function renderDashboardHtml() {
     </div>
     <div class="scr-presets" id="scrPresetBar" style="margin-bottom:12px">
       <span style="color:var(--muted);font-family:var(--mono);font-size:0.72rem">快捷选股雷达:</span>
+      <button type="button" class="preset-btn" data-preset="low_float_buy">🎯 低流通纯抢筹</button>
       <button type="button" class="preset-btn" data-preset="pure_buy">💎 L2纯抢筹</button>
       <button type="button" class="preset-btn" data-preset="syariah_dy">🕌 清真高股息(DY≥4%)</button>
       <button type="button" class="preset-btn" data-preset="oversold">📉 黄金坑超卖(RSI≤35)</button>
@@ -2069,6 +2072,8 @@ export function renderDashboardHtml() {
       const syariah = document.getElementById("scrSyariah")?.value || "";
       const trend = document.getElementById("scrTrend")?.value || "";
       const l2 = document.getElementById("scrL2")?.value || "";
+      const minPrice = document.getElementById("scrMinPrice")?.value || "";
+      const maxFloatPct = document.getElementById("scrMaxFloatPct")?.value || "";
       const maxRsi = document.getElementById("scrMaxRsi")?.value || "100";
       const maxPe = document.getElementById("scrMaxPe")?.value || "";
       const minDy = document.getElementById("scrMinDy")?.value || "";
@@ -2079,6 +2084,8 @@ export function renderDashboardHtml() {
       if (syariah !== "") params.set("syariah", syariah);
       if (trend) params.set("trend", trend);
       if (l2) params.set("l2", l2);
+      if (minPrice) params.set("minPrice", minPrice);
+      if (maxFloatPct) params.set("maxFloatPct", maxFloatPct);
       if (maxRsi) params.set("maxRsi", maxRsi);
       if (maxPe) params.set("maxPe", maxPe);
       if (minDy) params.set("minDy", minDy);
@@ -2104,7 +2111,19 @@ export function renderDashboardHtml() {
           const chg = Number(r.change_pct_1d || 0);
           const syTag = r.syariah ? '<span class="mini-badge up" style="margin-left:4px">S</span>' : "";
           const l2Cls = r.isDumpTrap || r.isWashTrading ? "down" : r.isPureBuy || r.smartNetRm > 0 ? "up" : "warn";
-          const l2Short = r.l2Status ? escHtml(String(r.l2Status).slice(0, 14)) : "--";
+          const l2Short = r.isDumpTrap
+            ? "🚨 诱多出货"
+            : r.isWashTrading
+            ? "⚠️ 对倒异动"
+            : r.isPureBuy
+            ? "💎 纯抢筹"
+            : r.hasL2 && r.smartNetRm > 0
+            ? "✅ 主力流入"
+            : r.hasL2 && r.smartNetRm < 0
+            ? "🔻 主力流出"
+            : r.hasL2
+            ? "💤 无XL大单"
+            : "--";
           const netWan = r.hasL2 ? ((r.smartNetRm >= 0 ? "+" : "") + fmtNum(r.smartNetRm / 10000, 1) + "万") : "--";
           const buyPct = r.hasL2 ? (fmtNum(r.activeBuyRatio, 0) + "%") : "--";
           const histTxt = r.barsCount ? (r.barsCount + "日 · " + String(r.earliestDate || "").slice(0, 4) + "+") : (r.as_of_date || "--");
@@ -2123,7 +2142,7 @@ export function renderDashboardHtml() {
               <td>\${escHtml(r.trend || "--")}</td>
               <td>\${peStr} / \${dyStr} / \${roeStr}</td>
               <td>\${floatStr} / <span class="\${(r.xlNetFloatPct || 0) >= 0 ? "up" : "down"}">\${xlFloatStr}</span></td>
-              <td><span class="mini-badge \${l2Cls}">\${l2Short}</span></td>
+              <td><span class="mini-badge \${l2Cls}" title="\${escHtml(r.l2Status || "")}">\${l2Short}</span></td>
               <td class="\${r.smartNetRm >= 0 ? "up" : "down"}">\${buyPct} / \${netWan}</td>
               <td style="color:var(--muted)">\${escHtml(histTxt)}</td>
             </tr>
@@ -2205,6 +2224,8 @@ export function renderDashboardHtml() {
           document.getElementById("scrSyariah").value = "";
           document.getElementById("scrTrend").value = "";
           document.getElementById("scrL2").value = "";
+          document.getElementById("scrMinPrice").value = "";
+          document.getElementById("scrMaxFloatPct").value = "";
           document.getElementById("scrMaxRsi").value = "100";
           document.getElementById("scrMaxPe").value = "";
           document.getElementById("scrMinDy").value = "";
@@ -2212,7 +2233,12 @@ export function renderDashboardHtml() {
           document.getElementById("scrSort").value = "smart_net";
 
           const p = btn.dataset.preset;
-          if (p === "pure_buy") {
+          if (p === "low_float_buy") {
+            document.getElementById("scrMinPrice").value = "0.20";
+            document.getElementById("scrMaxFloatPct").value = "45";
+            document.getElementById("scrL2").value = "PURE_BUY";
+            document.getElementById("scrSort").value = "xl_float_desc";
+          } else if (p === "pure_buy") {
             document.getElementById("scrL2").value = "PURE_BUY";
             document.getElementById("scrSort").value = "smart_net";
           } else if (p === "syariah_dy") {
@@ -2221,6 +2247,7 @@ export function renderDashboardHtml() {
             document.getElementById("scrL2").value = "NO_TRAP";
             document.getElementById("scrSort").value = "dy_desc";
           } else if (p === "oversold") {
+            document.getElementById("scrMinPrice").value = "0.20";
             document.getElementById("scrMaxRsi").value = "35";
             document.getElementById("scrL2").value = "NO_TRAP";
             document.getElementById("scrSort").value = "rsi_asc";

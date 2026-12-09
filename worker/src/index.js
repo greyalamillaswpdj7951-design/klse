@@ -485,6 +485,12 @@ async function screenTickers(url, env) {
   const minMcap = url.searchParams.has("minMcap") && url.searchParams.get("minMcap") !== ""
     ? Number(url.searchParams.get("minMcap"))
     : null;
+  const minPrice = url.searchParams.has("minPrice") && url.searchParams.get("minPrice") !== ""
+    ? Number(url.searchParams.get("minPrice"))
+    : null;
+  const maxFloatPct = url.searchParams.has("maxFloatPct") && url.searchParams.get("maxFloatPct") !== ""
+    ? Number(url.searchParams.get("maxFloatPct"))
+    : null;
   const minBuyRatio = url.searchParams.has("minBuyRatio") && url.searchParams.get("minBuyRatio") !== ""
     ? Number(url.searchParams.get("minBuyRatio"))
     : null;
@@ -545,6 +551,14 @@ async function screenTickers(url, env) {
       if (minMcap !== null && Number.isFinite(minMcap) && minMcap > 0) {
         conds.push("u.mcap_m IS NOT NULL AND u.mcap_m >= ?");
         params.push(minMcap);
+      }
+      if (minPrice !== null && Number.isFinite(minPrice) && minPrice > 0) {
+        conds.push("u.price IS NOT NULL AND u.price >= ?");
+        params.push(minPrice);
+      }
+      if (maxFloatPct !== null && Number.isFinite(maxFloatPct) && maxFloatPct > 0 && maxFloatPct < 100) {
+        conds.push("u.free_float_pct IS NOT NULL AND u.free_float_pct > 0 AND u.free_float_pct <= ?");
+        params.push(maxFloatPct);
       }
       if (l2 === "PURE_BUY") {
         conds.push("l.is_pure_buy = 1");

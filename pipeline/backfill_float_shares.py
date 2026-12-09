@@ -101,7 +101,9 @@ def fetch_tw_float_meta(sym: str) -> Dict[str, Any]:
     }
 
 
-def fetch_yf_float_meta(sym: str) -> Dict[str, Any]:
+def fetch_yf_float_meta(sym: str, pause_s: float = 0.0) -> Dict[str, Any]:
+    if pause_s > 0:
+        time.sleep(pause_s)
     try:
         info = yf.Ticker(f"{sym}.KL").info or {}
         sh = float(info.get("sharesOutstanding") or 0)
@@ -207,6 +209,11 @@ def ensure_remote_columns(post_d1) -> None:
 
 
 def main() -> None:
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--retry-yf", action="store_true", help="Only retry rows currently using tradewizard_est/none")
+    args = parser.parse_args()
+
     load_dotenv(ROOT / ".env")
     cf_acc = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
     cf_db = os.getenv("CLOUDFLARE_D1_DATABASE_ID", "").strip()
@@ -216,10 +223,17 @@ def main() -> None:
     conn.row_factory = sqlite3.Row
     ensure_local_columns(conn)
 
-    universe_rows = conn.execute(
-        "SELECT symbol, price, mcap_m FROM klse_universe ORDER BY COALESCE(mcap_m, 0) DESC"
-    ).fetchall()
-    print(f"Loaded {len(universe_rows)} symbols from klse_universe.", flush=True)
+    if args.retry_yf:
+        universe_rows = conn.execute(
+            "SELECT symbol, price, mcap_m FROM klse_universe "
+            "WHERE float_source IN ('tradewizard_est', 'none') "
+            "ORDER BY COALESCE(mcap_m, 0) DESC"
+        ).fetchall()
+    else:
+        universe_rows = conn.execute(
+            "SELECT symbol, price, mcap_m FROM klse_universe ORDER BY COALESCE(mcap_m, 0) DESC"
+        ).fetchall()
+    print(f"Loaded {len(universe_rows)} symbols from klse_universe (retry_yf={args.retry_yf}).", flush=True)
 
     # 1. Fetch TradeWizard profile + shareholders
     t0 = time.time()
@@ -237,14 +251,16 @@ def main() -> None:
     # 2. Fetch Yahoo Finance floatShares & insider/inst %
     t1 = time.time()
     yf_results: Dict[str, Dict[str, Any]] = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-        futs = {pool.submit(fetch_yf_float_meta, r["symbol"]): r["symbol"] for r in universe_rows}
+    yf_workers = 2 if args.retry_yf else 8
+    yf_pause = 0.25 if args.retry_yf else 0.0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=yf_workers) as pool:
+        futs = {pool.submit(fetch_yf_float_meta, r["symbol"], yf_pause): r["symbol"] for r in universe_rows}
         done = 0
         for fut in concurrent.futures.as_completed(futs):
             sym = futs[fut]
             yf_results[sym] = fut.result()
             done += 1
-            if done % 200 == 0 or done == len(universe_rows):
+            if done % 100 == 0 or done == len(universe_rows):
                 print(f"  Yahoo Finance progress: {done}/{len(universe_rows)} ({time.time()-t1:.1f}s)", flush=True)
 
     # 3. Calibrate & update local SQLite
