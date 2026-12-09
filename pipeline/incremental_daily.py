@@ -177,11 +177,99 @@ def _compute_daily_indicators(bars: List[List[Any]]) -> Dict[str, Any]:
     }
 
 
+def _sql_lit(v: Any) -> str:
+    if v is None:
+        return "NULL"
+    if isinstance(v, bool):
+        return "1" if v else "0"
+    if isinstance(v, (int, float)):
+        return str(v)
+    s = str(v).replace("'", "''")
+    return f"'{s}'"
+
+
+def _render_sql(sql: str, params: List[Any]) -> str:
+    out = []
+    idx = 0
+    for ch in sql:
+        if ch == "?" and idx < len(params):
+            out.append(_sql_lit(params[idx]))
+            idx += 1
+        else:
+            out.append(ch)
+    return "".join(out).strip().rstrip(";") + ";"
+
+
 def _d1_batch_exec(cfg: PipelineConfig, statements: List[Tuple[str, List[Any]]]) -> None:
-    if not cfg.d1_configured:
+    if not cfg.d1_configured or not statements:
         return
-    for sql, params in statements:
-        _d1_query(cfg, sql, params)
+    import subprocess
+    import tempfile
+
+    rendered_pairs = [(s, p, _render_sql(s, p)) for s, p in statements]
+    small_sql = [r for _, _, r in rendered_pairs if len(r.encode("utf-8")) <= 90_000]
+    large_stmts = [(s, p) for s, p, r in rendered_pairs if len(r.encode("utf-8")) > 90_000]
+    wrangler_cfg = Path("worker/wrangler.toml")
+    if wrangler_cfg.exists() and small_sql:
+        chunks: List[str] = []
+        cur: List[str] = []
+        cur_bytes = 0
+        for line in small_sql:
+            lb = len(line.encode("utf-8")) + 1
+            if cur and cur_bytes + lb > 450_000:
+                chunks.append("\n".join(cur))
+                cur = [line]
+                cur_bytes = lb
+            else:
+                cur.append(line)
+                cur_bytes += lb
+        if cur:
+            chunks.append("\n".join(cur))
+
+        all_ok = True
+        env = {
+            **os.environ,
+            "CLOUDFLARE_ACCOUNT_ID": cfg.cf_account_id,
+            "CLOUDFLARE_API_TOKEN": cfg.cf_api_token,
+        }
+        for chunk_sql in chunks:
+            tmp_path = None
+            try:
+                with tempfile.NamedTemporaryFile("w", suffix=".sql", delete=False, encoding="utf-8") as f:
+                    f.write(chunk_sql)
+                    tmp_path = f.name
+                proc = subprocess.run(
+                    [
+                        "npx", "--prefix", "worker", "wrangler", "d1", "execute",
+                        "stock-pulse-db", "--remote", "--config", "worker/wrangler.toml",
+                        "--file", tmp_path,
+                    ],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=180,
+                )
+                if proc.returncode != 0:
+                    all_ok = False
+                    break
+            except Exception:
+                all_ok = False
+                break
+            finally:
+                if tmp_path and os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+        if all_ok:
+            if large_stmts:
+                with ThreadPoolExecutor(max_workers=8) as pool:
+                    futs = [pool.submit(_d1_query, cfg, sql, params) for sql, params in large_stmts]
+                    for fut in as_completed(futs):
+                        fut.result()
+            return
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futs = [pool.submit(_d1_query, cfg, sql, params) for sql, params in statements]
+        for fut in as_completed(futs):
+            fut.result()
 
 
 def run_incremental(
