@@ -331,39 +331,65 @@ export async function fetchShareholders(codeInput) {
 
 const newsCache = new Map();
 
-export async function fetchPickastockNews(codeInput) {
+export async function fetchPickastockNews(codeInput, shortName = "") {
   const code = String(codeInput || "").trim().toUpperCase();
+  const sName = String(shortName || "").trim().toUpperCase();
   if (!code || !/^[A-Z0-9]{2,10}$/.test(code)) return [];
   const hit = newsCache.get(code);
   const now = Date.now();
   if (hit && hit.expiresAt > now) return hit.data;
 
+  const hdrs = {
+    "User-Agent":
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    Accept: "application/json",
+  };
+  let items = [];
   try {
     const url = `https://p1.pickastock.info/api/News?symbol=${encodeURIComponent(
       code
     )}&chineseNews=true&englishNews=true&malayNews=false&rows=5`;
-    const r = await fetch(url, {
-      headers: { "User-Agent": "Mozilla/5.0" },
-      signal: AbortSignal.timeout(2500),
-    });
-    if (!r.ok) return [];
-    const j = await r.json();
-    const rawItems = Array.isArray(j?.items) ? j.items : [];
-    const items = rawItems
-      .slice(0, 6)
-      .map((it) => ({
-        lang: Number(it.Language) === 1 ? "中文" : "EN",
-        title: String(it.Title || "").trim(),
-        date: String(it.NewsDate || "").trim(),
-        source: String(it.AuthorName || "Pickastock").trim(),
-        url: String(it.SourceUrl || "").trim(),
-      }))
-      .filter((x) => x.title);
-    newsCache.set(code, { expiresAt: now + 30 * 60_000, data: items });
-    return items;
-  } catch {
-    return [];
+    const r = await fetch(url, { headers: hdrs, signal: AbortSignal.timeout(3500) });
+    if (r.ok) {
+      const j = await r.json();
+      const rawItems = Array.isArray(j?.items) ? j.items : [];
+      items = rawItems
+        .slice(0, 6)
+        .map((it) => ({
+          lang: Number(it.Language) === 1 ? "中文" : "EN",
+          title: String(it.Title || "").trim(),
+          date: String(it.NewsDate || "").trim(),
+          source: String(it.AuthorName || "Pickastock").trim(),
+          url: String(it.SourceUrl || "").trim(),
+        }))
+        .filter((x) => x.title);
+    }
+  } catch {}
+
+  if (!items.length && sName) {
+    try {
+      const edgeUrl = `https://webapi.theedgemalaysia.com/stocks/relatedNews?stockName=${encodeURIComponent(sName)}`;
+      const r2 = await fetch(edgeUrl, { headers: hdrs, signal: AbortSignal.timeout(3500) });
+      if (r2.ok) {
+        const j2 = await r2.json();
+        items = (Array.isArray(j2?.results) ? j2.results : [])
+          .slice(0, 5)
+          .map((it) => ({
+            lang: "EN",
+            title: String(it.title || "").trim(),
+            date: it.publishDate ? new Date(Number(it.publishDate)).toISOString().slice(0, 10) : "",
+            source: "The Edge",
+            url: String(it.alias || "").trim(),
+          }))
+          .filter((x) => x.title);
+      }
+    } catch {}
   }
+
+  if (items.length) {
+    newsCache.set(code, { expiresAt: now + 30 * 60_000, data: items });
+  }
+  return items;
 }
 
 /**

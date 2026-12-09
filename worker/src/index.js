@@ -18,6 +18,7 @@ import {
 import { SEED_LATEST, SEED_TICKERS } from "./seed_data.js";
 import {
   fetchCorporateActions,
+  fetchPickastockNews,
   fetchSmartMoneyAgg,
   fetchStockFundamentalBundle,
 } from "./tradewizard.js";
@@ -952,6 +953,10 @@ export async function handleRequest(request, env = {}) {
       xlNetFloatPct: floatShares && sm?.hasL2 ? Math.round((xlNetShares / floatShares) * 100000) / 1000 : null,
       dayTurnFloatPct: floatShares && dayVolShares > 0 ? Math.round((dayVolShares / floatShares) * 100000) / 1000 : null,
     };
+
+    if ((!Array.isArray(finalBundle.news) || finalBundle.news.length === 0) && universeMeta?.stockName) {
+      finalBundle.news = await fetchPickastockNews(symbol, universeMeta.stockName);
+    }
 
     return jsonResponse(finalBundle);
   }
