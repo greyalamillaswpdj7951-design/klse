@@ -24,6 +24,16 @@ export const STRATEGIES = [
     name: "布林带均值回归",
     description: "价格跌破下轨买入，回到中轨/上轨卖出",
   },
+  {
+    id: "pocket_pivot",
+    name: "KLSE 口袋支点 (Pocket Pivot)",
+    description: "放量突破近10日最大阴线成交量且站上均线买入，跌破快线或持有N根退出",
+  },
+  {
+    id: "close_1630",
+    name: "KLSE 16:30 尾盘效应 (30m)",
+    description: "适用30分钟周期：16:00/16:30 尾盘时段买入，次日早盘 09:30/10:00 卖出",
+  },
 ];
 
 function computeSmaSeries(bars, period) {
@@ -173,6 +183,23 @@ export function runBacktest(bars, rawParams = {}) {
         buySignal = bar.close < bar.bbLower;
         sellSignal = bar.close >= (bar.bbUpper ?? bar.bbMid);
       }
+    } else if (strategy === "pocket_pivot") {
+      if (i >= 11 && smaFast[i] !== null) {
+        let maxDownVol = 0;
+        for (let k = i - 10; k < i; k++) {
+          if (filtered[k].close < filtered[k].open && (filtered[k].volume || 0) > maxDownVol) {
+            maxDownVol = filtered[k].volume || 0;
+          }
+        }
+        const isUpDay = bar.close > bar.open && bar.close > prev.close;
+        const volExpand = (bar.volume || 0) > maxDownVol && maxDownVol > 0;
+        buySignal = isUpDay && volExpand && bar.close >= smaFast[i];
+        sellSignal = bar.close < smaFast[i];
+      }
+    } else if (strategy === "close_1630") {
+      const timePart = String(bar.date || "").slice(11, 16);
+      buySignal = timePart === "16:00" || timePart === "16:30";
+      sellSignal = timePart === "09:30" || timePart === "10:00" || timePart === "10:30" || (timePart === "" && i > 0);
     } else {
       throw new Error(`Unsupported strategy: ${strategy}`);
     }
@@ -262,6 +289,35 @@ export function runBacktest(bars, rawParams = {}) {
   const profitFactor =
     grossLoss > 0 ? grossProfit / grossLoss : grossProfit > 0 ? 99.9 : 0;
 
+  const splitIdx = Math.floor(equityCurve.length * 0.7);
+  let walkForward = null;
+  if (equityCurve.length >= 60 && splitIdx > 20 && splitIdx < equityCurve.length - 10) {
+    const isStartEq = equityCurve[0].equity;
+    const isEndEq = equityCurve[splitIdx - 1].equity;
+    const oosStartEq = equityCurve[splitIdx].equity;
+    const oosEndEq = equityCurve[equityCurve.length - 1].equity;
+    const isReturnPct = isStartEq > 0 ? ((isEndEq / isStartEq) - 1) * 100 : 0;
+    const oosReturnPct = oosStartEq > 0 ? ((oosEndEq / oosStartEq) - 1) * 100 : 0;
+
+    const calcSharpe = (arr) => {
+      if (arr.length < 5) return 0;
+      const m = arr.reduce((a, b) => a + b, 0) / arr.length;
+      const v = arr.reduce((a, r) => a + (r - m) ** 2, 0) / arr.length;
+      const s = Math.sqrt(v);
+      return s > 0 ? (m / s) * Math.sqrt(barsPerYear) : 0;
+    };
+    const isSharpe = calcSharpe(barReturns.slice(0, splitIdx));
+    const oosSharpe = calcSharpe(barReturns.slice(splitIdx));
+
+    walkForward = {
+      splitDate: equityCurve[splitIdx].date,
+      isReturnPct: round2(isReturnPct),
+      oosReturnPct: round2(oosReturnPct),
+      isSharpe: round2(isSharpe),
+      oosSharpe: round2(oosSharpe),
+    };
+  }
+
   return {
     params: {
       strategy,
@@ -293,6 +349,7 @@ export function runBacktest(bars, rawParams = {}) {
       winRatePct: round2(winRatePct),
       profitFactor: round2(profitFactor),
     },
+    walkForward,
     openPosition,
     trades: trades.slice().reverse(),
     equityCurve,

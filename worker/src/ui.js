@@ -969,6 +969,8 @@ export function renderDashboardHtml() {
             <option value="rsi_reversion">RSI 均值回归</option>
             <option value="macd_momentum">MACD 动量柱反转</option>
             <option value="bb_breakout">布林带均值回归</option>
+            <option value="pocket_pivot">KLSE 口袋支点 (Pocket Pivot)</option>
+            <option value="close_1630">KLSE 16:30 尾盘效应 (30m)</option>
           </select>
         </div>
         <div class="field">
@@ -2017,6 +2019,13 @@ export function renderDashboardHtml() {
           ["Sharpe 比率", fmtNum(m.sharpeRatio, 2), m.sharpeRatio >= 1 ? "up" : ""],
           ["交易数 / 胜率", m.tradeCount + " / " + fmtNum(m.winRatePct, 0) + "%", ""],
         ];
+        if (data.walkForward) {
+          const wf = data.walkForward;
+          metricCards.push(
+            ["样本内收益 (70%)", fmtPct(wf.isReturnPct) + " (S:" + fmtNum(wf.isSharpe, 2) + ")", wf.isReturnPct >= 0 ? "up" : "down"],
+            ["样本外收益 (30%)", fmtPct(wf.oosReturnPct) + " (S:" + fmtNum(wf.oosSharpe, 2) + ")", wf.oosReturnPct >= 0 ? "up" : "down"]
+          );
+        }
         document.getElementById("btMetrics").innerHTML = metricCards.map(([k, v, cls]) => \`
           <div class="kpi">
             <div class="kpi-label">\${k}</div>
@@ -2130,7 +2139,8 @@ export function renderDashboardHtml() {
           const peStr = r.pe > 0 ? fmtNum(r.pe, 1) : "--";
           const dyStr = r.dy > 0 ? fmtNum(r.dy, 1) + "%" : "--";
           const roeStr = typeof r.roe === "number" && r.roe !== 0 ? fmtNum(r.roe, 1) + "%" : "--";
-          const floatStr = r.floatSharesM ? (fmtNum(r.floatSharesM, 0) + "M(" + fmtNum(r.freeFloatPct ?? 0, 0) + "%)") : "--";
+          const floatWarn = r.floatWarning ? ' <span title="' + r.floatWarning + '" style="color:#d29922;cursor:help">⚠</span>' : "";
+          const floatStr = r.floatSharesM ? (fmtNum(r.floatSharesM, 0) + "M(" + fmtNum(r.freeFloatPct ?? 0, 0) + "%)" + floatWarn) : "--";
           const xlFloatStr = r.xlNetFloatPct != null ? ((r.xlNetFloatPct >= 0 ? "+" : "") + fmtNum(r.xlNetFloatPct, 2) + "%") : "--";
           return \`
             <tr class="scr-row" data-sym="\${escHtml(r.symbol)}">

@@ -498,6 +498,9 @@ async function screenTickers(url, env) {
   const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") || 80)));
   const offset = Math.max(0, Number(url.searchParams.get("offset") || 0));
 
+  const includeInvalid = url.searchParams.get("includeInvalid") === "1";
+  const watchlistOnly = url.searchParams.get("watchlistOnly") === "1";
+
   if (env && env.DB && typeof env.DB.prepare === "function") {
     // Check if full KLSE universe table is populated
     let universeCount = 0;
@@ -510,6 +513,12 @@ async function screenTickers(url, env) {
       const conds = [];
       const params = [];
 
+      if (!includeInvalid) {
+        conds.push("u.price IS NOT NULL AND u.price > 0");
+      }
+      if (watchlistOnly) {
+        conds.push("u.symbol IN (SELECT symbol FROM watchlist)");
+      }
       if (q) {
         const like = `%${q}%`;
         conds.push("(u.symbol LIKE ? OR UPPER(u.stock_name) LIKE ? OR UPPER(u.company_name) LIKE ?)");
@@ -641,6 +650,9 @@ async function screenTickers(url, env) {
           insiderPct: r.insider_pct !== null && r.insider_pct !== undefined ? Number(r.insider_pct) : null,
           institutionPct: r.institution_pct !== null && r.institution_pct !== undefined ? Number(r.institution_pct) : null,
           floatSource: r.float_source || null,
+          floatWarning: (r.float_source === "issued_only" || (r.free_float_pct !== null && Number(r.free_float_pct) > 95))
+            ? "未扣减机构/主权锁仓或ETF/REIT"
+            : null,
           xlNetFloatPct,
           rsi14: r.rsi14 === null || r.rsi14 === undefined ? null : Number(r.rsi14),
           sma20: r.sma20 === null || r.sma20 === undefined ? null : Number(r.sma20),
@@ -789,6 +801,25 @@ export async function handleRequest(request, env = {}) {
 
   if (request.method === "GET" && path === "/api/health") {
     const { data, storageSource } = await readLatest(env);
+    let d1Stats = null;
+    if (env && env.DB && typeof env.DB.prepare === "function") {
+      try {
+        const tables = ["klse_universe", "klse_history_20y", "klse_history_30m", "klse_l2_agg", "klse_l2_daily", "watchlist", "alert_logs"];
+        const stats = {};
+        for (const t of tables) {
+          try {
+            const r = await env.DB.prepare(`SELECT COUNT(*) AS cnt, MAX(updated_at) AS latest FROM ${t}`).first().catch(() => null);
+            if (r) {
+              stats[t] = { count: Number(r.cnt || 0), latestUpdate: r.latest || null };
+            } else {
+              const r2 = await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM ${t}`).first().catch(() => null);
+              if (r2) stats[t] = { count: Number(r2.cnt || 0) };
+            }
+          } catch (_) {}
+        }
+        d1Stats = stats;
+      } catch (_) {}
+    }
     return jsonResponse({
       ok: true,
       storageSource,
@@ -796,6 +827,7 @@ export async function handleRequest(request, env = {}) {
       symbols: data?.symbols || [],
       strategies: STRATEGIES,
       timeframes: TF_CONFIG,
+      d1Stats,
     });
   }
 
@@ -1006,11 +1038,113 @@ export async function handleRequest(request, env = {}) {
     }
   }
 
+  if (request.method === "GET" && path.startsWith("/api/l2/history/")) {
+    const symbol = decodeURIComponent(path.slice("/api/l2/history/".length)).trim().toUpperCase();
+    if (!SYMBOL_RE.test(symbol)) {
+      return jsonResponse({ error: `Invalid symbol: ${symbol}` }, 400);
+    }
+    if (!env?.DB?.prepare) return jsonResponse({ symbol, history: [] });
+    try {
+      const res = await env.DB.prepare(
+        `SELECT trade_date, smart_buy_shares, smart_sell_shares, smart_net_rm,
+                active_buy_ratio, buy_count_xl, sell_count_xl, churn,
+                is_pure_buy, is_dump_trap, is_wash_trading, status, xl_net_float_pct
+         FROM klse_l2_daily
+         WHERE symbol = ?
+         ORDER BY trade_date DESC
+         LIMIT 60`
+      ).bind(symbol).all();
+      return jsonResponse({ symbol, history: res?.results || [] });
+    } catch (_) {
+      return jsonResponse({ symbol, history: [] });
+    }
+  }
+
+  if (path === "/api/watchlist") {
+    if (!env?.DB?.prepare) return jsonResponse({ items: [] });
+    if (request.method === "GET") {
+      try {
+        const res = await env.DB.prepare(
+          `SELECT w.symbol, w.notes, w.alert_enabled, w.added_at,
+                  u.stock_name, u.price, u.change_pct, u.rsi14, u.trend, u.free_float_pct,
+                  l.smart_net_rm, l.active_buy_ratio, l.is_pure_buy, l.is_dump_trap, l.status AS l2_status
+           FROM watchlist w
+           LEFT JOIN klse_universe u ON w.symbol = u.symbol
+           LEFT JOIN klse_l2_agg l ON w.symbol = l.symbol
+           ORDER BY w.added_at DESC`
+        ).all();
+        return jsonResponse({ items: res?.results || [] });
+      } catch (_) {
+        return jsonResponse({ items: [] });
+      }
+    }
+    if (request.method === "POST") {
+      try {
+        const body = await request.json();
+        const symbol = String(body.symbol || "").trim().toUpperCase();
+        if (!SYMBOL_RE.test(symbol)) return jsonResponse({ error: "Invalid symbol" }, 400);
+        const notes = String(body.notes || "").slice(0, 120);
+        const alertEnabled = body.alertEnabled === false ? 0 : 1;
+        const now = new Date().toISOString();
+        await env.DB.prepare(
+          `INSERT INTO watchlist (symbol, notes, alert_enabled, added_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(symbol) DO UPDATE SET notes=excluded.notes, alert_enabled=excluded.alert_enabled`
+        ).bind(symbol, notes, alertEnabled, now).run();
+        return jsonResponse({ ok: true, symbol, addedAt: now });
+      } catch (err) {
+        return jsonResponse({ error: err.message || "Failed to save watchlist" }, 400);
+      }
+    }
+    if (request.method === "DELETE") {
+      const symbol = (url.searchParams.get("symbol") || "").trim().toUpperCase();
+      if (!SYMBOL_RE.test(symbol)) return jsonResponse({ error: "Invalid symbol" }, 400);
+      await env.DB.prepare("DELETE FROM watchlist WHERE symbol = ?").bind(symbol).run();
+      return jsonResponse({ ok: true, symbol });
+    }
+  }
+
+  if (request.method === "GET" && path === "/api/alerts") {
+    if (!env?.DB?.prepare) return jsonResponse({ alerts: [] });
+    try {
+      const res = await env.DB.prepare(
+        `SELECT id, created_at, trade_date, symbol, alert_type, severity, message_zh, delivered_channel
+         FROM alert_logs
+         ORDER BY id DESC
+         LIMIT 30`
+      ).all();
+      return jsonResponse({ alerts: res?.results || [] });
+    } catch (_) {
+      return jsonResponse({ alerts: [] });
+    }
+  }
+
   return jsonResponse({ error: "Not found" }, 404);
 }
 
 export default {
-  async fetch(request, env) {
-    return handleRequest(request, env);
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    const cacheable =
+      request.method === "GET" &&
+      (url.pathname.startsWith("/api/klse/micro/") || url.pathname === "/api/klse/history") &&
+      typeof caches !== "undefined" &&
+      caches.default;
+
+    if (cacheable) {
+      const hit = await caches.default.match(request);
+      if (hit) return hit;
+    }
+
+    const resp = await handleRequest(request, env);
+    if (cacheable && resp.status === 200) {
+      const cloned = new Response(resp.body, resp);
+      cloned.headers.set("Cache-Control", "public, max-age=60");
+      if (ctx && typeof ctx.waitUntil === "function") {
+        ctx.waitUntil(caches.default.put(request, cloned.clone()));
+      }
+      return cloned;
+    }
+    return resp;
   },
 };

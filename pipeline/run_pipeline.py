@@ -66,6 +66,39 @@ def _sync_worker_seed_module(
     seed_path.write_text(content, encoding="utf-8")
 
 
+def _load_market_breadth(db_path: Path) -> Optional[Dict[str, Any]]:
+    if not db_path.exists():
+        return None
+    try:
+        import sqlite3
+        conn = sqlite3.connect(str(db_path))
+        row = conn.execute(
+            """SELECT COUNT(*) AS total,
+                      SUM(CASE WHEN change_pct > 0 THEN 1 ELSE 0 END) AS advancers,
+                      SUM(CASE WHEN change_pct < 0 THEN 1 ELSE 0 END) AS decliners
+               FROM klse_universe WHERE price > 0"""
+        ).fetchone()
+        l2_row = conn.execute(
+            """SELECT SUM(CASE WHEN is_pure_buy = 1 THEN 1 ELSE 0 END) AS pure_buy,
+                      SUM(CASE WHEN is_dump_trap = 1 THEN 1 ELSE 0 END) AS dump_trap,
+                      SUM(CASE WHEN has_l2 = 1 THEN smart_net_rm ELSE 0 END) AS net_rm_sum
+               FROM klse_l2_agg"""
+        ).fetchone()
+        conn.close()
+        if not row or not row[0]:
+            return None
+        return {
+            "total": int(row[0] or 0),
+            "advancers": int(row[1] or 0),
+            "decliners": int(row[2] or 0),
+            "pureBuyCount": int((l2_row[0] if l2_row else 0) or 0),
+            "dumpTrapCount": int((l2_row[1] if l2_row else 0) or 0),
+            "netSmartRmTotal": round(float((l2_row[2] if l2_row else 0) or 0), 2),
+        }
+    except Exception:
+        return None
+
+
 def run_pipeline(
     cfg: PipelineConfig,
     *,
@@ -80,6 +113,7 @@ def run_pipeline(
     ]
     summaries = [d.summary for d in datasets]
     quality_reports = {d.symbol: d.quality_report for d in datasets}
+    market_breadth = _load_market_breadth(cfg.local_data_dir / "local_d1.sqlite")
 
     snap_hash = _compute_snapshot_hash(summaries)
     cached_brief = None if (skip_agent or force_agent) else _load_previous_brief(cfg, snap_hash)
@@ -92,6 +126,7 @@ def run_pipeline(
             api_key=cfg.gemini_api_key,
             model=cfg.gemini_model,
             skip_agent=skip_agent,
+            market_breadth=market_breadth,
         )
         if brief.get("generatedBy", "").startswith("google-antigravity"):
             _save_state(cfg, snap_hash, brief)

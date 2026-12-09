@@ -1,0 +1,46 @@
+name: CI Tests & Syntax Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Python deps
+        run: pip install -r requirements.txt pytest
+
+      - name: Run Python tests
+        run: pytest -v
+
+      - name: Run Worker tests
+        run: node --test worker/tests/worker.test.mjs
+
+      - name: Check Dashboard inline JS syntax
+        run: |
+          node --input-type=module -e '
+            import vm from "node:vm";
+            import { renderDashboardHtml } from "./worker/src/ui.js";
+            const html = renderDashboardHtml();
+            const scripts = [...html.matchAll(/<script(?![^>]*src=)[^>]*>([\s\S]*?)<\/script>/gi)];
+            if (!scripts.length) throw new Error("No inline script found");
+            for (const m of scripts) {
+              new vm.Script(m[1]);
+            }
+            console.log("Inline scripts syntax OK:", scripts.length);
+          '

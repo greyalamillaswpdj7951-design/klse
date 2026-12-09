@@ -473,5 +473,75 @@ test("D1 gzip klse_history_20y (1d + 1w) and klse_history_30m decompress and run
   const btJson = await btRes.json();
   assert.equal(btJson.storageSource, "cloudflare_d1_30m");
   assert.equal(btJson.params.barsEvaluated, 160);
+  assert.ok(btJson.walkForward && typeof btJson.walkForward.oosReturnPct === "number");
 });
+
+test("KLSE native strategies (pocket_pivot, close_1630) and watchlist/L2 history/alerts endpoints work", async () => {
+  const env = { DB: makeFullUniverseD1() };
+
+  const ppRes = await handleRequest(
+    new Request("https://example.com/api/backtest", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        symbol: "5102",
+        tf: "1d",
+        countback: 240,
+        strategy: "pocket_pivot",
+        initialCapital: 10000,
+        live: false,
+      }),
+    }),
+    env
+  );
+  assert.equal(ppRes.status, 200);
+  const ppJson = await ppRes.json();
+  assert.equal(ppJson.params.strategy, "pocket_pivot");
+
+  const c1630Res = await handleRequest(
+    new Request("https://example.com/api/backtest", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        symbol: "5102",
+        tf: "30m",
+        countback: 160,
+        strategy: "close_1630",
+        initialCapital: 10000,
+        live: false,
+      }),
+    }),
+    env
+  );
+  assert.equal(c1630Res.status, 200);
+  const c1630Json = await c1630Res.json();
+  assert.equal(c1630Json.params.strategy, "close_1630");
+
+  // Watchlist POST / GET / DELETE
+  const wlPost = await handleRequest(
+    new Request("https://example.com/api/watchlist", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ symbol: "5102", notes: "测试关注" }),
+    }),
+    env
+  );
+  assert.equal(wlPost.status, 200);
+  const wlGet = await handleRequest(new Request("https://example.com/api/watchlist"), env);
+  assert.equal(wlGet.status, 200);
+  const wlJson = await wlGet.json();
+  assert.ok(wlJson.items.some((x) => x.symbol === "5102"));
+
+  const wlDel = await handleRequest(
+    new Request("https://example.com/api/watchlist?symbol=5102", { method: "DELETE" }),
+    env
+  );
+  assert.equal(wlDel.status, 200);
+
+  const l2Hist = await handleRequest(new Request("https://example.com/api/l2/history/5102"), env);
+  assert.equal(l2Hist.status, 200);
+  const alertsRes = await handleRequest(new Request("https://example.com/api/alerts"), env);
+  assert.equal(alertsRes.status, 200);
+});
+
 

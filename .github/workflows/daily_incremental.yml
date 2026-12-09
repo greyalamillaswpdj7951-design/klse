@@ -1,0 +1,53 @@
+name: KLSE Daily Incremental & Alerts
+
+on:
+  schedule:
+    # Mon-Fri 09:50 UTC = 17:50 MYT (after Bursa Malaysia close)
+    - cron: "50 9 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      refresh_float:
+        description: "Also run weekly free-float retry"
+        required: false
+        default: "false"
+
+jobs:
+  daily-incremental:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run lightweight incremental daily ETL & post-market alerts
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_D1_DATABASE_ID: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+        run: |
+          if [ -f data/local_d1.sqlite ]; then
+            python -m pipeline.incremental_daily --workers 8
+            if [ "${{ github.event.inputs.refresh_float }}" = "true" ]; then
+              python -m pipeline.backfill_float_shares --retry-yf --workers 2
+            fi
+            python -m pipeline.alerts
+          else
+            echo "data/local_d1.sqlite not present in ephemeral runner; skipping full-universe merge."
+          fi

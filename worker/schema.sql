@@ -116,3 +116,49 @@ CREATE TABLE IF NOT EXISTS klse_history_30m (
   ohlcv_gz_b64 TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS klse_l2_daily (
+  symbol TEXT NOT NULL,
+  trade_date TEXT NOT NULL,
+  smart_buy_shares REAL DEFAULT 0,
+  smart_sell_shares REAL DEFAULT 0,
+  smart_net_rm REAL DEFAULT 0,
+  active_buy_ratio REAL DEFAULT 50,
+  buy_count_xl INTEGER DEFAULT 0,
+  sell_count_xl INTEGER DEFAULT 0,
+  churn REAL DEFAULT 0,
+  is_dump_trap INTEGER NOT NULL DEFAULT 0,
+  is_wash_trading INTEGER NOT NULL DEFAULT 0,
+  is_pure_buy INTEGER NOT NULL DEFAULT 0,
+  status TEXT,
+  mcap_m REAL,
+  float_shares REAL,
+  xl_net_float_pct REAL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (symbol, trade_date)
+);
+
+CREATE INDEX IF NOT EXISTS idx_klse_l2_daily_date
+  ON klse_l2_daily (trade_date, is_pure_buy, smart_net_rm);
+
+CREATE TABLE IF NOT EXISTS watchlist (
+  symbol TEXT PRIMARY KEY,
+  notes TEXT,
+  alert_enabled INTEGER NOT NULL DEFAULT 1,
+  added_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS alert_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_at TEXT NOT NULL,
+  trade_date TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  alert_type TEXT NOT NULL,
+  severity TEXT NOT NULL,
+  message_zh TEXT NOT NULL,
+  delivered_channel TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_alert_logs_date
+  ON alert_logs (trade_date, symbol);
+
