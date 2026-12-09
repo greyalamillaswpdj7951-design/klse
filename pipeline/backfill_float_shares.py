@@ -212,6 +212,7 @@ def main() -> None:
     import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument("--retry-yf", action="store_true", help="Only retry rows currently using tradewizard_est/none")
+    parser.add_argument("--retry-issued", action="store_true", help="Only retry rows currently using issued_only")
     args = parser.parse_args()
 
     load_dotenv(ROOT / ".env")
@@ -229,11 +230,17 @@ def main() -> None:
             "WHERE float_source IN ('tradewizard_est', 'none') "
             "ORDER BY COALESCE(mcap_m, 0) DESC"
         ).fetchall()
+    elif args.retry_issued:
+        universe_rows = conn.execute(
+            "SELECT symbol, price, mcap_m FROM klse_universe "
+            "WHERE float_source = 'issued_only' "
+            "ORDER BY COALESCE(mcap_m, 0) DESC"
+        ).fetchall()
     else:
         universe_rows = conn.execute(
             "SELECT symbol, price, mcap_m FROM klse_universe ORDER BY COALESCE(mcap_m, 0) DESC"
         ).fetchall()
-    print(f"Loaded {len(universe_rows)} symbols from klse_universe (retry_yf={args.retry_yf}).", flush=True)
+    print(f"Loaded {len(universe_rows)} symbols from klse_universe (retry_yf={args.retry_yf}, retry_issued={args.retry_issued}).", flush=True)
 
     # 1. Fetch TradeWizard profile + shareholders
     t0 = time.time()
