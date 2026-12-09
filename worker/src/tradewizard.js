@@ -329,6 +329,43 @@ export async function fetchShareholders(codeInput) {
   }
 }
 
+const newsCache = new Map();
+
+export async function fetchPickastockNews(codeInput) {
+  const code = String(codeInput || "").trim().toUpperCase();
+  if (!code || !/^[A-Z0-9]{2,10}$/.test(code)) return [];
+  const hit = newsCache.get(code);
+  const now = Date.now();
+  if (hit && hit.expiresAt > now) return hit.data;
+
+  try {
+    const url = `https://p1.pickastock.info/api/News?symbol=${encodeURIComponent(
+      code
+    )}&chineseNews=true&englishNews=true&malayNews=false&rows=5`;
+    const r = await fetch(url, {
+      headers: { "User-Agent": "Mozilla/5.0" },
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!r.ok) return [];
+    const j = await r.json();
+    const mapItems = (arr, lang) =>
+      (Array.isArray(arr) ? arr : []).slice(0, 4).map((it) => ({
+        lang,
+        title: String(it.Title || it.title || "").trim(),
+        date: String(it.NewsDate || it.Date || "").slice(0, 10),
+        source: String(it.Source || it.Media || "Pickastock").trim(),
+        url: String(it.NewsUrl || it.Url || "").trim(),
+      }));
+    const items = [...mapItems(j?.chineseNews, "中文"), ...mapItems(j?.englishNews, "EN")]
+      .filter((x) => x.title)
+      .slice(0, 6);
+    newsCache.set(code, { expiresAt: now + 30 * 60_000, data: items });
+    return items;
+  } catch {
+    return [];
+  }
+}
+
 /**
  * 獲取個股免費 AI 定性基本面 SWOT、近 8 季損益財報及股東籌碼結構
  */
@@ -338,7 +375,7 @@ export async function fetchStockFundamentalBundle(codeInput, currentPriceHint = 
   const hitQ = qualCache.get(code);
   const hitF = finCache.get(code);
 
-  const [agg, bsvMap, actions, profile, shareholders, qual, quarters] = await Promise.all([
+  const [agg, bsvMap, actions, profile, shareholders, qual, quarters, news] = await Promise.all([
     fetchSmartMoneyAgg(code, currentPriceHint),
     fetchBuySellVolumeStream(code, 90),
     fetchCorporateActions(code),
@@ -380,6 +417,7 @@ export async function fetchStockFundamentalBundle(codeInput, currentPriceHint = 
             return arr;
           })
           .catch(() => []),
+    fetchPickastockNews(code),
   ]);
 
   const buySellStream = Array.from(bsvMap.entries())
@@ -396,5 +434,6 @@ export async function fetchStockFundamentalBundle(codeInput, currentPriceHint = 
     shareholders,
     aiQualitative: qual,
     quarterlyIncome: quarters,
+    news,
   };
 }

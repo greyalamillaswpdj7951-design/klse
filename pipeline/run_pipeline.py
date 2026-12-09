@@ -99,6 +99,29 @@ def _load_market_breadth(db_path: Path) -> Optional[Dict[str, Any]]:
         return None
 
 
+def _fetch_pickastock_news(sym: str) -> list[str]:
+    try:
+        import requests
+        r = requests.get(
+            f"https://p1.pickastock.info/api/News?symbol={sym}&chineseNews=true&englishNews=true&malayNews=false&rows=3",
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=3,
+        )
+        if r.status_code != 200:
+            return []
+        j = r.json()
+        out = []
+        for arr in (j.get("chineseNews") or [], j.get("englishNews") or []):
+            for it in arr[:2]:
+                t = str(it.get("Title") or it.get("title") or "").strip()
+                d = str(it.get("NewsDate") or it.get("Date") or "")[:10]
+                if t:
+                    out.append(f"[{d}] {t}")
+        return out[:3]
+    except Exception:
+        return []
+
+
 def run_pipeline(
     cfg: PipelineConfig,
     *,
@@ -111,7 +134,10 @@ def run_pipeline(
         fetch_ticker_dataset(sym, cfg.lookback_days, allow_network=yf_ok)
         for sym in cfg.symbols
     ]
-    summaries = [d.summary for d in datasets]
+    summaries = [
+        {**d.summary, "newsHeadlines": _fetch_pickastock_news(d.summary.get("stockName") or d.symbol)}
+        for d in datasets
+    ]
     quality_reports = {d.symbol: d.quality_report for d in datasets}
     market_breadth = _load_market_breadth(cfg.local_data_dir / "local_d1.sqlite")
 

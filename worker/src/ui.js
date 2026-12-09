@@ -1991,6 +1991,12 @@ export function renderDashboardHtml() {
           \${fx.length ? '<div style="margin-top:10px;font-size:0.78rem;color:var(--muted)"><strong>汇率敏感度：</strong>' + fx.join(" | ") + "</div>" : ""}
         \`;
       }
+      const newsArr = bundle?.news || [];
+      if (newsArr.length) {
+        qualWrap.innerHTML += '<div style="margin-top:12px;border-top:1px solid var(--border);padding-top:10px"><div style="color:var(--amber);font-size:0.76rem;font-weight:700;margin-bottom:6px">📰 Pickastock 中/英个股新闻</div>' +
+          newsArr.map((n) => '<div style="display:flex;justify-content:space-between;gap:10px;padding:3px 0;font-size:0.78rem"><span><span class="mini-badge" style="margin-right:6px">' + escHtml(n.lang) + '</span>' + (n.url ? '<a href="' + escHtml(n.url) + '" target="_blank" rel="noopener" style="color:#c9d1d9;text-decoration:none">' + escHtml(n.title) + ' ↗</a>' : escHtml(n.title)) + '</span><span style="color:var(--muted);font-family:var(--mono);white-space:nowrap">' + escHtml(n.date) + '</span></div>').join("") +
+          '</div>';
+      }
 
       // Tab 4: Corporate Actions
       const caBody = document.getElementById("twActionsBody");
