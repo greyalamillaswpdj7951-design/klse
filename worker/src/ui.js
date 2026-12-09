@@ -679,11 +679,21 @@ export function renderDashboardHtml() {
         <p>Cloudflare D1 全市场库 (1,410 只马股 · 20年日线 + 2年30分钟 + L2机构大单) · TradeWizard 免 Token 透视 · KLSE UDF 权证实时代理</p>
       </div>
       <div class="meta-strip">
+        <button class="tag" id="watchToggleBtn" type="button" style="cursor:pointer;background:var(--surface-elev);color:var(--amber);border-color:var(--border-strong)" title="加入/移出 D1 自选股">☆ 关注自选</button>
+        <button class="tag" id="alertsBtn" type="button" style="cursor:pointer;background:var(--surface-elev);color:var(--text);border-color:var(--border-strong)" title="查看盘后异动预警">🔔 预警 (0)</button>
+        <span class="tag" id="d1HealthTag">D1: --</span>
         <span class="tag" id="storageTag">存储源: 加载中...</span>
         <span class="tag" id="updatedTag">更新时间: --</span>
         <span class="tag" id="regimeTag">市场状态: --</span>
       </div>
     </header>
+    <div id="alertsDrawer" class="screener-hits" style="margin-bottom:12px">
+      <div class="scr-head">
+        <span style="color:var(--amber);font-weight:600">🔔 KLSE 盘后异动雷达 (D1 alert_logs)</span>
+        <button id="alertsCloseBtn" type="button" class="btn-ghost" style="padding:3px 9px;font-size:0.72rem">收起</button>
+      </div>
+      <div id="alertsList" style="padding:8px 12px;font-size:0.8rem;display:grid;gap:6px"></div>
+    </div>
 
     <div class="toolbar-row">
       <div class="search-wrap">
@@ -748,6 +758,7 @@ export function renderDashboardHtml() {
     </div>
     <div class="scr-presets" id="scrPresetBar" style="margin-bottom:12px">
       <span style="color:var(--muted);font-family:var(--mono);font-size:0.72rem">快捷选股雷达:</span>
+      <button type="button" class="preset-btn" data-preset="watchlist">⭐ 我的自选股</button>
       <button type="button" class="preset-btn" data-preset="low_float_buy">🎯 低流通纯抢筹</button>
       <button type="button" class="preset-btn" data-preset="pure_buy">💎 L2纯抢筹</button>
       <button type="button" class="preset-btn" data-preset="syariah_dy">🕌 清真高股息(DY≥4%)</button>
@@ -862,6 +873,25 @@ export function renderDashboardHtml() {
               <div id="bsvEmpty" class="lwc-empty">暂无 buy_sell_volume 历史序列（权证或指数无此流）</div>
               <div id="bsvChart" class="lwc-box" style="height:232px"></div>
             </div>
+          </div>
+        </div>
+        <div style="margin-top:12px">
+          <div class="status-note" style="margin-bottom:6px">L2 机构资金多日累积轨迹 (klse_l2_daily)</div>
+          <div class="table-wrap" style="margin-top:0;max-height:170px">
+            <table>
+              <thead>
+                <tr>
+                  <th>交易日</th>
+                  <th>L2 净流 (RM)</th>
+                  <th>主动买比%</th>
+                  <th>XL 买/卖笔</th>
+                  <th>对倒率</th>
+                  <th>占流通盘%</th>
+                  <th>主力判别</th>
+                </tr>
+              </thead>
+              <tbody id="twL2DailyBody"></tbody>
+            </table>
           </div>
         </div>
       </div>
@@ -1098,6 +1128,9 @@ export function renderDashboardHtml() {
       customSymbols: {},
       tickerCache: {},
       microCache: {},
+      l2HistoryCache: {},
+      watchlistSet: new Set(),
+      watchlistOnly: false,
     };
 
     function fmtNum(v, digits = 2) {
@@ -1583,6 +1616,77 @@ export function renderDashboardHtml() {
       await selectSymbol(state.selectedSymbol, tf);
     }
 
+    function updateWatchlistBtn() {
+      const btn = document.getElementById("watchToggleBtn");
+      if (!btn) return;
+      const inWl = state.watchlistSet.has(state.selectedSymbol);
+      btn.textContent = inWl ? "★ 已自选" : "☆ 关注自选";
+      btn.style.color = inWl ? "#26a69a" : "var(--amber)";
+    }
+
+    async function loadL2DailyHistory(sym) {
+      const tbody = document.getElementById("twL2DailyBody");
+      if (!tbody) return;
+      try {
+        if (!state.l2HistoryCache[sym]) {
+          const res = await fetch("/api/l2/history/" + encodeURIComponent(sym));
+          if (res.ok) state.l2HistoryCache[sym] = await res.json();
+        }
+        const rows = state.l2HistoryCache[sym]?.history || [];
+        if (!rows.length) {
+          tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#8b949e">暂无多日 L2 归档记录</td></tr>';
+          return;
+        }
+        tbody.innerHTML = rows.map((r) => \`
+          <tr>
+            <td>\${r.trade_date}</td>
+            <td class="\${(r.smart_net_rm || 0) >= 0 ? "up" : "down"}">\${(r.smart_net_rm || 0) >= 0 ? "+" : ""}\${fmtNum((r.smart_net_rm || 0) / 10000, 1)}万</td>
+            <td>\${fmtNum(r.active_buy_ratio, 1)}%</td>
+            <td>\${r.buy_count_xl || 0} / \${r.sell_count_xl || 0}</td>
+            <td>\${fmtNum((r.churn || 0) * 100, 1)}%</td>
+            <td class="\${(r.xl_net_float_pct || 0) >= 0 ? "up" : "down"}">\${r.xl_net_float_pct != null ? ((r.xl_net_float_pct >= 0 ? "+" : "") + fmtNum(r.xl_net_float_pct, 3) + "%") : "--"}</td>
+            <td>\${escHtml(r.status || "--")}</td>
+          </tr>
+        \`).join("");
+      } catch {
+        tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#8b949e">L2 历史加载失败</td></tr>';
+      }
+    }
+
+    async function loadAlertsAndHealth() {
+      try {
+        const [hRes, wRes, aRes] = await Promise.all([
+          fetch("/api/health"),
+          fetch("/api/watchlist"),
+          fetch("/api/alerts"),
+        ]);
+        if (hRes.ok) {
+          const h = await hRes.json();
+          const u = h.d1Stats?.klse_universe?.count;
+          const l2d = h.d1Stats?.klse_l2_daily?.count;
+          const tag = document.getElementById("d1HealthTag");
+          if (tag && u) tag.textContent = "D1: " + u + "股 · L2日档 " + (l2d || 0);
+        }
+        if (wRes.ok) {
+          const w = await wRes.json();
+          state.watchlistSet = new Set((w.items || []).map((x) => String(x.symbol || "").toUpperCase()));
+          updateWatchlistBtn();
+        }
+        if (aRes.ok) {
+          const a = await aRes.json();
+          const list = a.alerts || [];
+          const btn = document.getElementById("alertsBtn");
+          if (btn) btn.textContent = "🔔 预警 (" + list.length + ")";
+          const box = document.getElementById("alertsList");
+          if (box) {
+            box.innerHTML = list.length
+              ? list.map((it) => \`<div style="display:flex;justify-content:space-between;gap:12px;border-bottom:1px solid var(--border);padding-bottom:4px"><span>\${escHtml(it.message_zh)}</span><span style="color:var(--muted);font-family:var(--mono);white-space:nowrap">\${escHtml(it.trade_date || "")}</span></div>\`).join("")
+              : '<div style="color:#8b949e">暂无最新异动预警</div>';
+          }
+        }
+      } catch {}
+    }
+
     async function selectSymbol(symbol, tfOverride = null) {
       const sym = String(symbol || "").trim().toUpperCase();
       const tf = tfOverride || state.selectedTf || "1d";
@@ -1590,6 +1694,8 @@ export function renderDashboardHtml() {
       state.selectedSymbol = sym;
       state.selectedTf = tf;
       renderTfStrip();
+      updateWatchlistBtn();
+      loadL2DailyHistory(sym);
 
       const cacheKey = sym + ":" + tf + ":" + cb;
       if (!state.tickerCache[cacheKey]) {
@@ -2077,6 +2183,7 @@ export function renderDashboardHtml() {
       const summaryEl = document.getElementById("scrSummaryText");
       const tbody = document.getElementById("scrTableBody");
       const params = new URLSearchParams({ limit: "80" });
+      if (state.watchlistOnly) params.set("watchlistOnly", "1");
       const market = document.getElementById("scrMarket")?.value || "";
       const syariah = document.getElementById("scrSyariah")?.value || "";
       const trend = document.getElementById("scrTrend")?.value || "";
@@ -2223,13 +2330,17 @@ export function renderDashboardHtml() {
         if (!e.target.closest(".search-wrap")) dropdown.classList.remove("open");
       });
 
-      document.getElementById("scrRunBtn").addEventListener("click", runFullMarketScreener);
+      document.getElementById("scrRunBtn").addEventListener("click", () => {
+        state.watchlistOnly = false;
+        runFullMarketScreener();
+      });
       document.getElementById("scrCloseBtn")?.addEventListener("click", () => {
         document.getElementById("screenerHits").classList.remove("open");
       });
 
       document.querySelectorAll("#scrPresetBar .preset-btn").forEach((btn) => {
         btn.addEventListener("click", () => {
+          state.watchlistOnly = false;
           document.getElementById("scrMarket").value = "ALL";
           document.getElementById("scrSyariah").value = "";
           document.getElementById("scrTrend").value = "";
@@ -2243,7 +2354,9 @@ export function renderDashboardHtml() {
           document.getElementById("scrSort").value = "smart_net";
 
           const p = btn.dataset.preset;
-          if (p === "low_float_buy") {
+          if (p === "watchlist") {
+            state.watchlistOnly = true;
+          } else if (p === "low_float_buy") {
             document.getElementById("scrMinPrice").value = "0.20";
             document.getElementById("scrMaxFloatPct").value = "45";
             document.getElementById("scrL2").value = "PURE_BUY";
@@ -2274,11 +2387,37 @@ export function renderDashboardHtml() {
           runFullMarketScreener();
         });
       });
+
+      document.getElementById("watchToggleBtn")?.addEventListener("click", async () => {
+        const sym = state.selectedSymbol;
+        if (!sym) return;
+        const inWl = state.watchlistSet.has(sym);
+        if (inWl) {
+          const res = await fetch("/api/watchlist?symbol=" + encodeURIComponent(sym), { method: "DELETE" });
+          if (res.ok) state.watchlistSet.delete(sym);
+        } else {
+          const res = await fetch("/api/watchlist", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ symbol: sym, notes: "看板加入" }),
+          });
+          if (res.ok) state.watchlistSet.add(sym);
+        }
+        updateWatchlistBtn();
+      });
+
+      document.getElementById("alertsBtn")?.addEventListener("click", () => {
+        document.getElementById("alertsDrawer")?.classList.toggle("open");
+      });
+      document.getElementById("alertsCloseBtn")?.addEventListener("click", () => {
+        document.getElementById("alertsDrawer")?.classList.remove("open");
+      });
     }
 
     async function init() {
       renderTfStrip();
       setupSearchAndScreener();
+      loadAlertsAndHealth();
       document.querySelectorAll("#twTabs .tw-tab").forEach((btn) => {
         btn.addEventListener("click", () => {
           document.querySelectorAll("#twTabs .tw-tab").forEach((b) => b.classList.remove("active"));
