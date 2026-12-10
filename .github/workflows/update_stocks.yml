@@ -33,7 +33,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Lightweight Intraday L2 Alert Scan (Zero K-line blob rewrites, Zero Gemini calls)
+      - name: Intraday Full-Market L2 Anomaly Scan (Zero K-line blob rewrites, Zero Gemini calls)
         if: github.event_name == 'schedule'
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -43,7 +43,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
         run: |
-          python -m pipeline.alerts --refresh-watchlist
+          python -m pipeline.alerts --scan-universe --workers 24
 
       - name: Manual Full Watchlist & AI Brief Run
         if: github.event_name == 'workflow_dispatch'

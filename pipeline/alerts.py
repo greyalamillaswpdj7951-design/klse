@@ -193,17 +193,115 @@ def refresh_watchlist_l2(db_path: Path = Path("data/local_d1.sqlite")) -> int:
     return updated
 
 
+def scan_universe_l2(
+    db_path: Path = Path("data/local_d1.sqlite"),
+    *,
+    workers: int = 24,
+    limit: int = 0,
+) -> int:
+    """Intraday full-market L2 scan (~25s): only writes active/anomalous rows to klse_l2_agg to save D1 quota."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    from pipeline.backfill_l2_and_30m import _fetch_l2_for_stock
+
+    cfg = load_config()
+    syms: List[Dict[str, Any]] = []
+    if db_path.exists():
+        conn = sqlite3.connect(str(db_path))
+        conn.row_factory = sqlite3.Row
+        syms = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT symbol, price FROM klse_universe WHERE price > 0 ORDER BY COALESCE(mcap_m, 0) DESC"
+            ).fetchall()
+        ]
+        conn.close()
+    elif cfg.d1_configured:
+        offset = 0
+        while True:
+            res = _d1_query(
+                cfg,
+                f"SELECT symbol, price FROM klse_universe WHERE price > 0 ORDER BY COALESCE(mcap_m, 0) DESC LIMIT 500 OFFSET {offset}",
+            )
+            batch = (res.get("result") or [{}])[0].get("results") or []
+            if not batch:
+                break
+            syms.extend(batch)
+            if len(batch) < 500:
+                break
+            offset += 500
+
+    if limit > 0:
+        syms = syms[:limit]
+    if not syms:
+        return 0
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    anomalous_rows: List[List[Any]] = []
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        futs = {pool.submit(_fetch_l2_for_stock, s["symbol"], float(s.get("price") or 0)): s["symbol"] for s in syms}
+        for fut in as_completed(futs):
+            sym = futs[fut]
+            l2 = fut.result()
+            if not l2 or not l2.get("has_l2"):
+                continue
+            # Only persist unusual / active L2 rows intraday (~200-350 rows) to stay well within D1 free writes
+            if (
+                l2.get("is_pure_buy")
+                or l2.get("is_dump_trap")
+                or l2.get("is_wash_trading")
+                or abs(float(l2.get("smart_net_rm") or 0)) >= 50000
+            ):
+                anomalous_rows.append([
+                    sym, l2["smart_buy_shares"], l2["smart_sell_shares"], l2["smart_net_rm"],
+                    l2["active_buy_ratio"], l2["buy_count_xl"], l2["sell_count_xl"], l2["churn"],
+                    l2["is_dump_trap"], l2["is_wash_trading"], l2["is_pure_buy"], l2["is_zero_banker"],
+                    l2["status"], l2["rows_json"], now_iso,
+                ])
+
+    sql = """INSERT INTO klse_l2_agg (
+               symbol, has_l2, smart_buy_shares, smart_sell_shares, smart_net_rm,
+               active_buy_ratio, buy_count_xl, sell_count_xl, churn,
+               is_dump_trap, is_wash_trading, is_pure_buy, is_zero_banker, status, rows_json, updated_at
+             ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(symbol) DO UPDATE SET
+               has_l2=1, smart_buy_shares=excluded.smart_buy_shares, smart_sell_shares=excluded.smart_sell_shares,
+               smart_net_rm=excluded.smart_net_rm, active_buy_ratio=excluded.active_buy_ratio,
+               buy_count_xl=excluded.buy_count_xl, sell_count_xl=excluded.sell_count_xl, churn=excluded.churn,
+               is_dump_trap=excluded.is_dump_trap, is_wash_trading=excluded.is_wash_trading,
+               is_pure_buy=excluded.is_pure_buy, is_zero_banker=excluded.is_zero_banker,
+               status=excluded.status, rows_json=excluded.rows_json, updated_at=excluded.updated_at"""
+
+    if db_path.exists() and anomalous_rows:
+        conn = sqlite3.connect(str(db_path))
+        conn.executemany(sql, anomalous_rows)
+        conn.commit()
+        conn.close()
+
+    if cfg.d1_configured and anomalous_rows:
+        from pipeline.incremental_daily import _d1_batch_exec
+        _d1_batch_exec(cfg, [(sql, r) for r in anomalous_rows])
+
+    return len(anomalous_rows)
+
+
 def main() -> None:
     import argparse
     parser = argparse.ArgumentParser(description="Evaluate and dispatch KLSE alerts")
     parser.add_argument("--refresh-watchlist", action="store_true", help="Refresh live L2 for watchlist before alerting")
+    parser.add_argument("--scan-universe", action="store_true", help="Scan all KLSE stocks intraday for L2 anomalies")
+    parser.add_argument("--workers", type=int, default=24, help="Concurrent worker threads for --scan-universe")
     args = parser.parse_args()
 
-    refreshed = refresh_watchlist_l2() if args.refresh_watchlist else 0
+    refreshed = 0
+    if args.scan_universe:
+        refreshed = scan_universe_l2(workers=args.workers)
+    elif args.refresh_watchlist:
+        refreshed = refresh_watchlist_l2()
+
     alerts = evaluate_alerts()
     channel = dispatch_alerts(alerts)
     print(json.dumps({
-        "refreshed_watchlist": refreshed,
+        "refreshed_l2_anomalies": refreshed,
         "alert_count": len(alerts),
         "channel": channel,
         "alerts": alerts[:5],
