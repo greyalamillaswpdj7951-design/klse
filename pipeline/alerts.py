@@ -140,10 +140,74 @@ def dispatch_alerts(alerts: List[Dict[str, Any]], db_path: Path = Path("data/loc
     return channel
 
 
+def refresh_watchlist_l2(db_path: Path = Path("data/local_d1.sqlite")) -> int:
+    """Lightweight intraday refresh: only fetches live L2 for watchlist symbols (zero K-line blob rewrites)."""
+    from pipeline.backfill_l2_and_30m import _fetch_l2_for_stock
+
+    cfg = load_config()
+    syms: List[str] = []
+    if db_path.exists():
+        conn = sqlite3.connect(str(db_path))
+        syms = [r[0] for r in conn.execute("SELECT symbol FROM watchlist WHERE alert_enabled=1").fetchall()]
+        conn.close()
+    elif cfg.d1_configured:
+        res = _d1_query(cfg, "SELECT symbol FROM watchlist WHERE alert_enabled=1")
+        rows = (res.get("result") or [{}])[0].get("results") or []
+        syms = [r["symbol"] for r in rows]
+
+    if not syms:
+        return 0
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    updated = 0
+    for sym in syms:
+        l2 = _fetch_l2_for_stock(sym)
+        if not l2 or not l2.get("has_l2"):
+            continue
+        sql = """INSERT INTO klse_l2_agg (
+                   symbol, has_l2, smart_buy_shares, smart_sell_shares, smart_net_rm,
+                   active_buy_ratio, buy_count_xl, sell_count_xl, churn,
+                   is_dump_trap, is_wash_trading, is_pure_buy, is_zero_banker, status, rows_json, updated_at
+                 ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(symbol) DO UPDATE SET
+                   has_l2=1, smart_buy_shares=excluded.smart_buy_shares, smart_sell_shares=excluded.smart_sell_shares,
+                   smart_net_rm=excluded.smart_net_rm, active_buy_ratio=excluded.active_buy_ratio,
+                   buy_count_xl=excluded.buy_count_xl, sell_count_xl=excluded.sell_count_xl, churn=excluded.churn,
+                   is_dump_trap=excluded.is_dump_trap, is_wash_trading=excluded.is_wash_trading,
+                   is_pure_buy=excluded.is_pure_buy, is_zero_banker=excluded.is_zero_banker,
+                   status=excluded.status, rows_json=excluded.rows_json, updated_at=excluded.updated_at"""
+        params = [
+            sym, l2["smart_buy_shares"], l2["smart_sell_shares"], l2["smart_net_rm"],
+            l2["active_buy_ratio"], l2["buy_count_xl"], l2["sell_count_xl"], l2["churn"],
+            l2["is_dump_trap"], l2["is_wash_trading"], l2["is_pure_buy"], l2["is_zero_banker"],
+            l2["status"], l2["rows_json"], now_iso,
+        ]
+        if db_path.exists():
+            conn = sqlite3.connect(str(db_path))
+            conn.execute(sql, params)
+            conn.commit()
+            conn.close()
+        if cfg.d1_configured:
+            _d1_query(cfg, sql, params)
+        updated += 1
+    return updated
+
+
 def main() -> None:
+    import argparse
+    parser = argparse.ArgumentParser(description="Evaluate and dispatch KLSE alerts")
+    parser.add_argument("--refresh-watchlist", action="store_true", help="Refresh live L2 for watchlist before alerting")
+    args = parser.parse_args()
+
+    refreshed = refresh_watchlist_l2() if args.refresh_watchlist else 0
     alerts = evaluate_alerts()
     channel = dispatch_alerts(alerts)
-    print(json.dumps({"alert_count": len(alerts), "channel": channel, "alerts": alerts[:5]}, ensure_ascii=False, indent=2))
+    print(json.dumps({
+        "refreshed_watchlist": refreshed,
+        "alert_count": len(alerts),
+        "channel": channel,
+        "alerts": alerts[:5],
+    }, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":
