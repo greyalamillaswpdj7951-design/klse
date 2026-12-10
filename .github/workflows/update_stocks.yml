@@ -2,8 +2,8 @@ name: Stock Pulse 30-Min ETL & AI Brief
 
 on:
   schedule:
-    # 公开仓库免费不限分钟数，每 30 分钟运行一次（带 snapshotHash 缓存，未收盘变化时不重复消耗 Gemini 额度）
-    - cron: "*/30 * * * *"
+    # 仅在马股开盘时段运行（周一至周五 09:30, 10:30, 11:30, 12:30, 15:30, 16:30, 17:30 MYT = 01:30-04:30, 07:30-09:30 UTC）
+    - cron: "30 1-4,7-9 * * 1-5"
   workflow_dispatch:
     inputs:
       force_agent:

@@ -23,14 +23,24 @@ def _compute_snapshot_hash(summaries: list[Dict[str, Any]]) -> str:
 
 
 def _load_previous_brief(cfg: PipelineConfig, current_hash: str) -> Optional[Dict[str, Any]]:
-    if not cfg.state_file.exists():
-        return None
-    try:
-        state = json.loads(cfg.state_file.read_text(encoding="utf-8"))
-        if state.get("snapshot_hash") == current_hash and state.get("brief"):
-            return state["brief"]
-    except Exception:
-        pass
+    if cfg.state_file.exists():
+        try:
+            state = json.loads(cfg.state_file.read_text(encoding="utf-8"))
+            if state.get("snapshot_hash") == current_hash and state.get("brief"):
+                return state["brief"]
+        except Exception:
+            pass
+    if cfg.d1_configured:
+        try:
+            from pipeline.storage import _d1_query
+            res = _d1_query(cfg, "SELECT snapshot_hash, payload_json FROM market_snapshots WHERE id='latest'")
+            rows = (res.get("result") or [{}])[0].get("results") or []
+            if rows and rows[0].get("snapshot_hash") == current_hash:
+                payload = json.loads(rows[0].get("payload_json") or "{}")
+                if payload.get("agentBrief"):
+                    return payload["agentBrief"]
+        except Exception:
+            pass
     return None
 
 
