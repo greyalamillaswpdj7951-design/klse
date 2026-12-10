@@ -33,8 +33,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run lightweight incremental daily ETL & post-market alerts
+      - name: Run post-market daily incremental ETL (1D, 30m, L2), AI brief & alerts
         env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.5-flash-lite' }}
+          STOCK_SYMBOLS: ${{ vars.STOCK_SYMBOLS || '1155,1295,5347,5183,5296,5102,0166' }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_D1_DATABASE_ID: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -42,12 +45,9 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
         run: |
-          if [ -f data/local_d1.sqlite ]; then
-            python -m pipeline.incremental_daily --workers 8
-            if [ "${{ github.event.inputs.refresh_float }}" = "true" ]; then
-              python -m pipeline.backfill_float_shares --retry-yf --workers 2
-            fi
-            python -m pipeline.alerts
-          else
-            echo "data/local_d1.sqlite not present in ephemeral runner; skipping full-universe merge."
+          python -m pipeline.incremental_daily --workers 8
+          if [ "${{ github.event.inputs.refresh_float }}" = "true" ] && [ -f data/local_d1.sqlite ]; then
+            python -m pipeline.backfill_float_shares --retry-yf --workers 2
           fi
+          python -m pipeline.run_pipeline
+          python -m pipeline.alerts

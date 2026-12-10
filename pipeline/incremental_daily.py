@@ -272,6 +272,22 @@ def _d1_batch_exec(cfg: PipelineConfig, statements: List[Tuple[str, List[Any]]])
             fut.result()
 
 
+def _d1_fetch_paginated(cfg: PipelineConfig, table: str, cols: str, order_by: str = "symbol") -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+    offset = 0
+    page_size = 200
+    while True:
+        res = _d1_query(cfg, f"SELECT {cols} FROM {table} ORDER BY {order_by} LIMIT {page_size} OFFSET {offset}")
+        batch = (res.get("result") or [{}])[0].get("results") or []
+        if not batch:
+            break
+        rows.extend(batch)
+        if len(batch) < page_size:
+            break
+        offset += page_size
+    return rows
+
+
 def run_incremental(
     *,
     limit: int = 0,
@@ -282,25 +298,42 @@ def run_incremental(
 ) -> Dict[str, Any]:
     cfg = load_config()
     db_path = Path("data/local_d1.sqlite")
-    if not db_path.exists():
-        raise FileNotFoundError("data/local_d1.sqlite not found; run initial backfill first.")
+    conn: Optional[sqlite3.Connection] = None
 
-    conn = sqlite3.connect(str(db_path))
-    conn.row_factory = sqlite3.Row
-    universe_rows = conn.execute(
-        "SELECT symbol, stock_name, price, mcap_m, float_shares FROM klse_universe ORDER BY COALESCE(mcap_m, 0) DESC"
-    ).fetchall()
+    if db_path.exists():
+        conn = sqlite3.connect(str(db_path))
+        conn.row_factory = sqlite3.Row
+        universe_rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT symbol, stock_name, price, mcap_m, float_shares FROM klse_universe ORDER BY COALESCE(mcap_m, 0) DESC"
+            ).fetchall()
+        ]
+        hist20_map = {
+            r["symbol"]: r["ohlcv_gz_b64"]
+            for r in conn.execute("SELECT symbol, ohlcv_gz_b64 FROM klse_history_20y").fetchall()
+        }
+        hist30_map = {} if skip_30m else {
+            r["symbol"]: r["ohlcv_gz_b64"]
+            for r in conn.execute("SELECT symbol, ohlcv_gz_b64 FROM klse_history_30m").fetchall()
+        }
+    elif cfg.d1_configured:
+        universe_rows = _d1_fetch_paginated(
+            cfg, "klse_universe", "symbol, stock_name, price, mcap_m, float_shares", "COALESCE(mcap_m, 0) DESC"
+        )
+        hist20_map = {
+            r["symbol"]: r["ohlcv_gz_b64"]
+            for r in _d1_fetch_paginated(cfg, "klse_history_20y", "symbol, ohlcv_gz_b64")
+        }
+        hist30_map = {} if skip_30m else {
+            r["symbol"]: r["ohlcv_gz_b64"]
+            for r in _d1_fetch_paginated(cfg, "klse_history_30m", "symbol, ohlcv_gz_b64")
+        }
+    else:
+        raise FileNotFoundError("Neither data/local_d1.sqlite nor remote D1 credentials found.")
+
     if limit > 0:
         universe_rows = universe_rows[:limit]
-
-    hist20_map = {
-        r["symbol"]: r["ohlcv_gz_b64"]
-        for r in conn.execute("SELECT symbol, ohlcv_gz_b64 FROM klse_history_20y").fetchall()
-    }
-    hist30_map = {} if skip_30m else {
-        r["symbol"]: r["ohlcv_gz_b64"]
-        for r in conn.execute("SELECT symbol, ohlcv_gz_b64 FROM klse_history_30m").fetchall()
-    }
 
     now_iso = datetime.now(timezone.utc).isoformat()
     today_myt = datetime.now(MYT_TZ).strftime("%Y-%m-%d")
@@ -367,22 +400,24 @@ def run_incremental(
             sym = r["symbol"]
             if r["updated_20y"]:
                 ind = r["ind"] or {}
-                conn.execute(
-                    """UPDATE klse_history_20y
-                       SET earliest_date=?, latest_date=?, bars_count=?, ohlcv_gz_b64=?, updated_at=?
-                       WHERE symbol=?""",
-                    (r["earliest_date"], r["latest_date"], r["bars_20y"], r["gz_20y"], now_iso, sym),
-                )
-                if ind:
+                if conn is not None:
                     conn.execute(
-                        """UPDATE klse_universe
-                           SET price=?, change_pct=?, sma20=?, sma50=?, rsi14=?, trend=?, latest_date=?, bars_count=?, updated_at=?
+                        """UPDATE klse_history_20y
+                           SET earliest_date=?, latest_date=?, bars_count=?, ohlcv_gz_b64=?, updated_at=?
                            WHERE symbol=?""",
-                        (
-                            ind["price"], ind["change_pct"], ind["sma20"], ind["sma50"],
-                            ind["rsi14"], ind["trend"], ind["latest_date"], ind["bars_count"], now_iso, sym
-                        ),
+                        (r["earliest_date"], r["latest_date"], r["bars_20y"], r["gz_20y"], now_iso, sym),
                     )
+                if ind:
+                    if conn is not None:
+                        conn.execute(
+                            """UPDATE klse_universe
+                               SET price=?, change_pct=?, sma20=?, sma50=?, rsi14=?, trend=?, latest_date=?, bars_count=?, updated_at=?
+                               WHERE symbol=?""",
+                            (
+                                ind["price"], ind["change_pct"], ind["sma20"], ind["sma50"],
+                                ind["rsi14"], ind["trend"], ind["latest_date"], ind["bars_count"], now_iso, sym
+                            ),
+                        )
                     d1_stmts.append((
                         "UPDATE klse_universe SET price=?, change_pct=?, sma20=?, sma50=?, rsi14=?, trend=?, latest_date=?, bars_count=?, updated_at=? WHERE symbol=?",
                         [ind["price"], ind["change_pct"], ind["sma20"], ind["sma50"], ind["rsi14"], ind["trend"], ind["latest_date"], ind["bars_count"], now_iso, sym],
@@ -393,12 +428,13 @@ def run_incremental(
                 ))
 
             if r["updated_30m"]:
-                conn.execute(
-                    """UPDATE klse_history_30m
-                       SET earliest_time=?, latest_time=?, bars_count=?, ohlcv_gz_b64=?, updated_at=?
-                       WHERE symbol=?""",
-                    (r["earliest_30m"], r["latest_30m"], r["bars_30m"], r["gz_30m"], now_iso, sym),
-                )
+                if conn is not None:
+                    conn.execute(
+                        """UPDATE klse_history_30m
+                           SET earliest_time=?, latest_time=?, bars_count=?, ohlcv_gz_b64=?, updated_at=?
+                           WHERE symbol=?""",
+                        (r["earliest_30m"], r["latest_30m"], r["bars_30m"], r["gz_30m"], now_iso, sym),
+                    )
                 d1_stmts.append((
                     "UPDATE klse_history_30m SET earliest_time=?, latest_time=?, bars_count=?, ohlcv_gz_b64=?, updated_at=? WHERE symbol=?",
                     [r["earliest_30m"], r["latest_30m"], r["bars_30m"], r["gz_30m"], now_iso, sym],
@@ -409,8 +445,7 @@ def run_incremental(
                 float_sh = r.get("float_shares")
                 xl_net_sh = float(l2["smart_buy_shares"]) - float(l2["smart_sell_shares"])
                 xl_float_pct = round((xl_net_sh * 100.0) / float_sh, 4) if float_sh and float_sh > 0 else None
-                conn.execute(
-                    """INSERT INTO klse_l2_agg (
+                l2_agg_sql = """INSERT INTO klse_l2_agg (
                          symbol, has_l2, smart_buy_shares, smart_sell_shares, smart_net_rm,
                          active_buy_ratio, buy_count_xl, sell_count_xl, churn,
                          is_dump_trap, is_wash_trading, is_pure_buy, is_zero_banker, status, rows_json, updated_at
@@ -421,16 +456,14 @@ def run_incremental(
                          buy_count_xl=excluded.buy_count_xl, sell_count_xl=excluded.sell_count_xl, churn=excluded.churn,
                          is_dump_trap=excluded.is_dump_trap, is_wash_trading=excluded.is_wash_trading,
                          is_pure_buy=excluded.is_pure_buy, is_zero_banker=excluded.is_zero_banker,
-                         status=excluded.status, rows_json=excluded.rows_json, updated_at=excluded.updated_at""",
-                    (
-                        sym, l2["smart_buy_shares"], l2["smart_sell_shares"], l2["smart_net_rm"],
-                        l2["active_buy_ratio"], l2["buy_count_xl"], l2["sell_count_xl"], l2["churn"],
-                        l2["is_dump_trap"], l2["is_wash_trading"], l2["is_pure_buy"], l2["is_zero_banker"],
-                        l2["status"], l2["rows_json"], now_iso,
-                    ),
-                )
-                conn.execute(
-                    """INSERT INTO klse_l2_daily (
+                         status=excluded.status, rows_json=excluded.rows_json, updated_at=excluded.updated_at"""
+                l2_agg_params = [
+                    sym, l2["smart_buy_shares"], l2["smart_sell_shares"], l2["smart_net_rm"],
+                    l2["active_buy_ratio"], l2["buy_count_xl"], l2["sell_count_xl"], l2["churn"],
+                    l2["is_dump_trap"], l2["is_wash_trading"], l2["is_pure_buy"], l2["is_zero_banker"],
+                    l2["status"], l2["rows_json"], now_iso,
+                ]
+                l2_daily_sql = """INSERT INTO klse_l2_daily (
                          symbol, trade_date, smart_buy_shares, smart_sell_shares, smart_net_rm,
                          active_buy_ratio, buy_count_xl, sell_count_xl, churn,
                          is_dump_trap, is_wash_trading, is_pure_buy, status,
@@ -443,41 +476,25 @@ def run_incremental(
                          churn=excluded.churn, is_dump_trap=excluded.is_dump_trap,
                          is_wash_trading=excluded.is_wash_trading, is_pure_buy=excluded.is_pure_buy,
                          status=excluded.status, mcap_m=excluded.mcap_m, float_shares=excluded.float_shares,
-                         xl_net_float_pct=excluded.xl_net_float_pct, updated_at=excluded.updated_at""",
-                    (
-                        sym, today_myt, l2["smart_buy_shares"], l2["smart_sell_shares"], l2["smart_net_rm"],
-                        l2["active_buy_ratio"], l2["buy_count_xl"], l2["sell_count_xl"], l2["churn"],
-                        l2["is_dump_trap"], l2["is_wash_trading"], l2["is_pure_buy"], l2["status"],
-                        r.get("mcap_m"), float_sh, xl_float_pct, now_iso,
-                    ),
-                )
-                d1_stmts.append((
-                    """INSERT INTO klse_l2_daily (
-                         symbol, trade_date, smart_buy_shares, smart_sell_shares, smart_net_rm,
-                         active_buy_ratio, buy_count_xl, sell_count_xl, churn,
-                         is_dump_trap, is_wash_trading, is_pure_buy, status,
-                         mcap_m, float_shares, xl_net_float_pct, updated_at
-                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                       ON CONFLICT(symbol, trade_date) DO UPDATE SET
-                         smart_buy_shares=excluded.smart_buy_shares, smart_sell_shares=excluded.smart_sell_shares,
-                         smart_net_rm=excluded.smart_net_rm, active_buy_ratio=excluded.active_buy_ratio,
-                         buy_count_xl=excluded.buy_count_xl, sell_count_xl=excluded.sell_count_xl,
-                         churn=excluded.churn, is_dump_trap=excluded.is_dump_trap,
-                         is_wash_trading=excluded.is_wash_trading, is_pure_buy=excluded.is_pure_buy,
-                         status=excluded.status, mcap_m=excluded.mcap_m, float_shares=excluded.float_shares,
-                         xl_net_float_pct=excluded.xl_net_float_pct, updated_at=excluded.updated_at""",
-                    [
-                        sym, today_myt, l2["smart_buy_shares"], l2["smart_sell_shares"], l2["smart_net_rm"],
-                        l2["active_buy_ratio"], l2["buy_count_xl"], l2["sell_count_xl"], l2["churn"],
-                        l2["is_dump_trap"], l2["is_wash_trading"], l2["is_pure_buy"], l2["status"],
-                        r.get("mcap_m"), float_sh, xl_float_pct, now_iso,
-                    ],
-                ))
-        conn.commit()
+                         xl_net_float_pct=excluded.xl_net_float_pct, updated_at=excluded.updated_at"""
+                l2_daily_params = [
+                    sym, today_myt, l2["smart_buy_shares"], l2["smart_sell_shares"], l2["smart_net_rm"],
+                    l2["active_buy_ratio"], l2["buy_count_xl"], l2["sell_count_xl"], l2["churn"],
+                    l2["is_dump_trap"], l2["is_wash_trading"], l2["is_pure_buy"], l2["status"],
+                    r.get("mcap_m"), float_sh, xl_float_pct, now_iso,
+                ]
+                if conn is not None:
+                    conn.execute(l2_agg_sql, l2_agg_params)
+                    conn.execute(l2_daily_sql, l2_daily_params)
+                d1_stmts.append((l2_agg_sql, l2_agg_params))
+                d1_stmts.append((l2_daily_sql, l2_daily_params))
+        if conn is not None:
+            conn.commit()
         if d1_stmts:
             _d1_batch_exec(cfg, d1_stmts)
 
-    conn.close()
+    if conn is not None:
+        conn.close()
     return {
         "evaluated": len(results),
         "updated_20y": updated_20y_cnt,
