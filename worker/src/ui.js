@@ -735,6 +735,21 @@ export function renderDashboardHtml() {
           <option value="DUMP_TRAP">🚨 诱多出货避雷</option>
           <option value="WASH">⚠️ 对倒异动</option>
         </select>
+        <select id="scrStage" title="S1-S4 趋势阶段">
+          <option value="">阶段不限</option>
+          <option value="S2,S3">S2/S3 主升+回踩</option>
+          <option value="S2">S2 吸筹主升</option>
+          <option value="S3">S3 上升回踩</option>
+          <option value="S1">S1 震荡纠结</option>
+          <option value="S4">S4 空头规避</option>
+        </select>
+        <select id="scrMinC" title="C1-C6 连续吸筹">
+          <option value="">C系列不限</option>
+          <option value="2">C ≥ 2</option>
+          <option value="3">C ≥ 3</option>
+          <option value="4">C ≥ 4</option>
+          <option value="5">C ≥ 5</option>
+        </select>
         <input id="scrMinPrice" type="number" placeholder="价≥RM" min="0" max="200" step="0.05" style="width:68px" title="最小股价 RM (建议 ≥0.20 避开仙股跳空)" />
         <input id="scrMaxFloatPct" type="number" placeholder="流通≤%" min="1" max="100" step="5" style="width:74px" title="最大自由流通盘占比 %" />
         <input id="scrMaxRsi" type="number" value="100" min="5" max="100" style="width:66px" title="最大 RSI14 (100=不限)" />
@@ -743,6 +758,8 @@ export function renderDashboardHtml() {
         <input id="scrMinRoe" type="number" placeholder="ROE≥%" min="-50" max="200" step="1" style="width:72px" title="最小 ROE%" />
         <select id="scrSort" title="排序字段">
           <option value="smart_net">L2 净流↓</option>
+          <option value="c_count_desc">C系列吸筹↓</option>
+          <option value="tail_score_desc">尾盘Z分↓</option>
           <option value="xl_float_desc">净大单/流通盘%↓</option>
           <option value="float_asc">小流通盘↑</option>
           <option value="buy_ratio_desc">主买比↓</option>
@@ -759,6 +776,8 @@ export function renderDashboardHtml() {
     <div class="scr-presets" id="scrPresetBar" style="margin-bottom:12px">
       <span style="color:var(--muted);font-family:var(--mono);font-size:0.72rem">快捷选股雷达:</span>
       <button type="button" class="preset-btn" data-preset="watchlist">⭐ 我的自选股</button>
+      <button type="button" class="preset-btn" data-preset="c_series">🔥 S2/S3+C≥3吸筹</button>
+      <button type="button" class="preset-btn" data-preset="tail_z">⚡ 尾盘Z分Top(≥75)</button>
       <button type="button" class="preset-btn" data-preset="low_float_buy">🎯 低流通纯抢筹</button>
       <button type="button" class="preset-btn" data-preset="pure_buy">💎 L2纯抢筹</button>
       <button type="button" class="preset-btn" data-preset="syariah_dy">🕌 清真高股息(DY≥4%)</button>
@@ -2200,12 +2219,17 @@ export function renderDashboardHtml() {
       const maxPe = document.getElementById("scrMaxPe")?.value || "";
       const minDy = document.getElementById("scrMinDy")?.value || "";
       const minRoe = document.getElementById("scrMinRoe")?.value || "";
+      const stage = document.getElementById("scrStage")?.value || "";
+      const minC = document.getElementById("scrMinC")?.value || "";
       const sort = document.getElementById("scrSort")?.value || "smart_net";
 
       if (market && market !== "ALL") params.set("market", market);
       if (syariah !== "") params.set("syariah", syariah);
       if (trend) params.set("trend", trend);
       if (l2) params.set("l2", l2);
+      if (stage) params.set("stage", stage);
+      if (minC) params.set("minC", minC);
+      if (state.minTailScore) params.set("minTailScore", String(state.minTailScore));
       if (minPrice) params.set("minPrice", minPrice);
       if (maxFloatPct) params.set("maxFloatPct", maxFloatPct);
       if (maxRsi) params.set("maxRsi", maxRsi);
@@ -2255,6 +2279,8 @@ export function renderDashboardHtml() {
           const floatWarn = r.floatWarning ? ' <span title="' + r.floatWarning + '" style="color:#d29922;cursor:help">⚠</span>' : "";
           const floatStr = r.floatSharesM ? (fmtNum(r.floatSharesM, 0) + "M(" + fmtNum(r.freeFloatPct ?? 0, 0) + "%)" + floatWarn) : "--";
           const xlFloatStr = r.xlNetFloatPct != null ? ((r.xlNetFloatPct >= 0 ? "+" : "") + fmtNum(r.xlNetFloatPct, 2) + "%") : "--";
+          const tailStr = r.tailScore != null ? (" · T" + fmtNum(r.tailScore, 0)) : "";
+          const stageTxt = (r.stage || "S1") + " · C" + (r.cCount || 0) + tailStr;
           return \`
             <tr class="scr-row" data-sym="\${escHtml(r.symbol)}">
               <td><strong>\${escHtml(r.symbol)}</strong> · \${escHtml(r.stockName || r.symbol)}\${syTag}</td>
@@ -2262,7 +2288,7 @@ export function renderDashboardHtml() {
               <td>RM \${fmtPrice(r.close)}</td>
               <td class="\${chg >= 0 ? "up" : "down"}">\${fmtPct(chg)}</td>
               <td class="\${(r.rsi14 ?? 50) <= 35 ? "up" : (r.rsi14 ?? 50) >= 70 ? "down" : ""}">\${fmtNum(r.rsi14, 1)}</td>
-              <td>\${escHtml(r.trend || "--")}</td>
+              <td><span class="mini-badge \${r.stage === "S2" ? "up" : r.stage === "S4" ? "down" : "warn"}">\${escHtml(stageTxt)}</span></td>
               <td>\${peStr} / \${dyStr} / \${roeStr}</td>
               <td>\${floatStr} / <span class="\${(r.xlNetFloatPct || 0) >= 0 ? "up" : "down"}">\${xlFloatStr}</span></td>
               <td><span class="mini-badge \${l2Cls}" title="\${escHtml(r.l2Status || "")}">\${l2Short}</span></td>
@@ -2338,6 +2364,7 @@ export function renderDashboardHtml() {
 
       document.getElementById("scrRunBtn").addEventListener("click", () => {
         state.watchlistOnly = false;
+        state.minTailScore = null;
         runFullMarketScreener();
       });
       document.getElementById("scrCloseBtn")?.addEventListener("click", () => {
@@ -2347,10 +2374,13 @@ export function renderDashboardHtml() {
       document.querySelectorAll("#scrPresetBar .preset-btn").forEach((btn) => {
         btn.addEventListener("click", () => {
           state.watchlistOnly = false;
+          state.minTailScore = null;
           document.getElementById("scrMarket").value = "ALL";
           document.getElementById("scrSyariah").value = "";
           document.getElementById("scrTrend").value = "";
           document.getElementById("scrL2").value = "";
+          document.getElementById("scrStage").value = "";
+          document.getElementById("scrMinC").value = "";
           document.getElementById("scrMinPrice").value = "";
           document.getElementById("scrMaxFloatPct").value = "";
           document.getElementById("scrMaxRsi").value = "100";
@@ -2362,6 +2392,17 @@ export function renderDashboardHtml() {
           const p = btn.dataset.preset;
           if (p === "watchlist") {
             state.watchlistOnly = true;
+          } else if (p === "c_series") {
+            document.getElementById("scrMinPrice").value = "0.20";
+            document.getElementById("scrStage").value = "S2,S3";
+            document.getElementById("scrMinC").value = "3";
+            document.getElementById("scrL2").value = "NO_TRAP";
+            document.getElementById("scrSort").value = "c_count_desc";
+          } else if (p === "tail_z") {
+            state.minTailScore = 75;
+            document.getElementById("scrMinPrice").value = "0.20";
+            document.getElementById("scrL2").value = "NO_TRAP";
+            document.getElementById("scrSort").value = "tail_score_desc";
           } else if (p === "low_float_buy") {
             document.getElementById("scrMinPrice").value = "0.20";
             document.getElementById("scrMaxFloatPct").value = "45";

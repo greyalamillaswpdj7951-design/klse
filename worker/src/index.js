@@ -585,10 +585,33 @@ async function screenTickers(url, env) {
         conds.push("l.has_l2 = 1 AND l.active_buy_ratio >= ?");
         params.push(minBuyRatio);
       }
+      const stageParam = (url.searchParams.get("stage") || "").trim().toUpperCase();
+      if (stageParam) {
+        const stages = stageParam.split(",").map((s) => s.trim()).filter((s) => ["S1", "S2", "S3", "S4"].includes(s));
+        if (stages.length === 1) {
+          conds.push("u.stage = ?");
+          params.push(stages[0]);
+        } else if (stages.length > 1) {
+          conds.push(`u.stage IN (${stages.map(() => "?").join(",")})`);
+          params.push(...stages);
+        }
+      }
+      const minC = url.searchParams.has("minC") && url.searchParams.get("minC") !== "" ? Number(url.searchParams.get("minC")) : null;
+      if (minC !== null && Number.isFinite(minC) && minC > 0) {
+        conds.push("COALESCE(u.c_count, 0) >= ?");
+        params.push(minC);
+      }
+      const minTailScore = url.searchParams.has("minTailScore") && url.searchParams.get("minTailScore") !== "" ? Number(url.searchParams.get("minTailScore")) : null;
+      if (minTailScore !== null && Number.isFinite(minTailScore) && minTailScore > 0) {
+        conds.push("u.tail_score IS NOT NULL AND u.tail_score >= ?");
+        params.push(minTailScore);
+      }
 
       const whereSql = conds.length > 0 ? `WHERE ${conds.join(" AND ")}` : "";
       const sortMap = {
         smart_net: "COALESCE(l.smart_net_rm, -1000000000) DESC, COALESCE(l.active_buy_ratio, 0) DESC, COALESCE(u.mcap_m, 0) DESC",
+        c_count_desc: "COALESCE(u.c_count, 0) DESC, COALESCE(l.smart_net_rm, -1000000000) DESC",
+        tail_score_desc: "COALESCE(u.tail_score, -1) DESC, COALESCE(l.smart_net_rm, -1000000000) DESC",
         xl_float_desc: "CASE WHEN u.float_shares > 0 AND l.has_l2 = 1 THEN ((l.smart_buy_shares - l.smart_sell_shares) * 100.0 / u.float_shares) ELSE -999999 END DESC, COALESCE(l.smart_net_rm, -1000000000) DESC",
         float_asc: "CASE WHEN u.float_shares > 0 THEN 0 ELSE 1 END ASC, COALESCE(u.float_shares, 1000000000000) ASC",
         rsi_asc: "CASE WHEN u.rsi14 IS NULL THEN 1 ELSE 0 END ASC, u.rsi14 ASC, COALESCE(u.mcap_m, 0) DESC",
@@ -606,9 +629,10 @@ async function screenTickers(url, env) {
                         FROM klse_universe u
                         LEFT JOIN klse_l2_agg l ON u.symbol = l.symbol
                         ${whereSql}`;
-      const listSql = `SELECT u.symbol, u.stock_name, u.company_name, u.market, u.sector, u.syariah,
+      const listSql = `SELECT u.symbol, u.stock_name, u.company_name, u.market, u.sector, u.sub_sector, u.syariah,
                               u.price, u.change_pct, u.pe, u.dy, u.roe, u.ptbv, u.mcap_m,
-                              u.rsi14, u.sma20, u.sma50, u.trend, u.bars_count, u.earliest_date, u.latest_date, u.data_source,
+                              u.rsi14, u.sma20, u.sma50, u.trend, u.stage, u.c_count, u.tail_score,
+                              u.bars_count, u.earliest_date, u.latest_date, u.data_source,
                               u.issued_shares, u.float_shares, u.free_float_pct, u.insider_pct, u.institution_pct, u.float_source,
                               l.has_l2, l.smart_buy_shares, l.smart_sell_shares, l.smart_net_rm, l.active_buy_ratio, l.buy_count_xl, l.sell_count_xl,
                               l.churn, l.is_pure_buy, l.is_dump_trap, l.is_wash_trading, l.status AS l2_status
@@ -636,6 +660,10 @@ async function screenTickers(url, env) {
           companyName: r.company_name || r.stock_name || r.symbol,
           market: r.market || "MAIN",
           sector: r.sector || "KLSE",
+          subSector: r.sub_sector || null,
+          stage: r.stage || "S1",
+          cCount: Number(r.c_count || 0),
+          tailScore: r.tail_score !== null && r.tail_score !== undefined ? Number(r.tail_score) : null,
           syariah: Number(r.syariah || 0),
           as_of_date: r.latest_date || "",
           close: Number(r.price || 0),

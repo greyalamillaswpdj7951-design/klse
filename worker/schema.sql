@@ -69,6 +69,10 @@ CREATE TABLE IF NOT EXISTS klse_universe (
   insider_pct REAL,
   institution_pct REAL,
   float_source TEXT,
+  sub_sector TEXT,
+  stage TEXT,
+  c_count INTEGER DEFAULT 0,
+  tail_score REAL,
   updated_at TEXT NOT NULL
 );
 
